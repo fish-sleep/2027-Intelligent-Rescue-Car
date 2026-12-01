@@ -110,6 +110,8 @@ static float g_continuous_turn_progress_deg;
 static float g_continuous_turn_last_heading_deg;
 static float g_continuous_turn_direction;
 static float g_continuous_forward_rpm;
+/* 视觉伺服时的差速纠偏量：左轮 = 前进-纠偏，右轮 = 前进+纠偏。 */
+static float g_continuous_forward_steer_rpm;
 volatile int16_t g_drive_last_left_rpm;
 volatile int16_t g_drive_last_right_rpm;
 volatile uint8_t g_drive_last_left_tx_status;
@@ -689,8 +691,10 @@ static void drive_update_continuous_forward_control(void)
 {
     if (g_continuous_forward_active == 0U) return;
 
-    if (drive_set_wheel_speeds(g_continuous_forward_rpm,
-                               g_continuous_forward_rpm) != HAL_OK) {
+    if (drive_set_wheel_speeds(g_continuous_forward_rpm -
+                               g_continuous_forward_steer_rpm,
+                               g_continuous_forward_rpm +
+                               g_continuous_forward_steer_rpm) != HAL_OK) {
         drive_command_stop();
         g_continuous_forward_active = 0U;
         g_drive_fault_flags |= DRIVE_FAULT_LEFT | DRIVE_FAULT_RIGHT;
@@ -775,6 +779,7 @@ HAL_StatusTypeDef Drive_Init(void)
     g_continuous_turn_last_heading_deg = 0.0f;
     g_continuous_turn_direction = 1.0f;
     g_continuous_forward_rpm = 0.0f;
+    g_continuous_forward_steer_rpm = 0.0f;
     g_pending_reference_heading_deg = 0.0f;
     g_imu_heading_offset_deg = 0.0f;
     g_last_imu_sequence = (CYZ_HasTelemetry() != 0U) ?
@@ -1184,9 +1189,10 @@ HAL_StatusTypeDef Drive_TurnContinuous(float rotation_deg)
     return HAL_OK;
 }
 
-HAL_StatusTypeDef Drive_ForwardContinuous(float rpm)
+static HAL_StatusTypeDef drive_start_continuous_forward(float rpm, float steer_rpm)
 {
     if ((drive_value_is_valid(rpm) == 0U) ||
+        (drive_value_is_valid(steer_rpm) == 0U) ||
         (rpm <= 0.0f) ||
         (g_initialized == 0U) ||
         (Drive_HasValidPose() == 0U) ||
@@ -1204,17 +1210,48 @@ HAL_StatusTypeDef Drive_ForwardContinuous(float rpm)
     g_continuous_forward_rpm = drive_clampf(rpm,
                                              DRIVE_MIN_FORWARD_RPM,
                                              DRIVE_MAX_FORWARD_RPM);
+    g_continuous_forward_steer_rpm = drive_clampf(steer_rpm,
+                                                   -DRIVE_MAX_STEERING_RPM,
+                                                   DRIVE_MAX_STEERING_RPM);
     g_continuous_forward_active = 1U;
     g_state = DRIVE_STATE_MOVING_TO_TARGET;
 
-    if (drive_set_wheel_speeds(g_continuous_forward_rpm,
-                               g_continuous_forward_rpm) != HAL_OK) {
+    if (drive_set_wheel_speeds(g_continuous_forward_rpm -
+                               g_continuous_forward_steer_rpm,
+                               g_continuous_forward_rpm +
+                               g_continuous_forward_steer_rpm) != HAL_OK) {
         drive_command_stop();
         g_continuous_forward_active = 0U;
         g_state = DRIVE_STATE_ERROR;
         return HAL_ERROR;
     }
     return HAL_OK;
+}
+
+HAL_StatusTypeDef Drive_ForwardContinuous(float rpm)
+{
+    return drive_start_continuous_forward(rpm, 0.0f);
+}
+
+HAL_StatusTypeDef Drive_ForwardSteer(float forward_rpm, float steer_rpm)
+{
+    if ((drive_value_is_valid(forward_rpm) == 0U) ||
+        (drive_value_is_valid(steer_rpm) == 0U)) {
+        return HAL_ERROR;
+    }
+
+    if (g_continuous_forward_active != 0U) {
+        /* 已在视觉伺服中：只更新速度与纠偏量，状态机保持不变。 */
+        g_continuous_forward_rpm = drive_clampf(forward_rpm,
+                                                 DRIVE_MIN_FORWARD_RPM,
+                                                 DRIVE_MAX_FORWARD_RPM);
+        g_continuous_forward_steer_rpm = drive_clampf(steer_rpm,
+                                                       -DRIVE_MAX_STEERING_RPM,
+                                                       DRIVE_MAX_STEERING_RPM);
+        return HAL_OK;
+    }
+
+    return drive_start_continuous_forward(forward_rpm, steer_rpm);
 }
 
 void Drive_SetForwardSpeed(float rpm)

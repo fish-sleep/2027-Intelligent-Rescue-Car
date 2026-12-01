@@ -103,6 +103,14 @@ HAL_StatusTypeDef Drive_TurnContinuous(float rotation_deg);
 HAL_StatusTypeDef Drive_ForwardContinuous(float rpm);
 
 /**
+ * 视觉伺服：以 forward_rpm 持续前进，同时按 steer_rpm 做差速纠偏
+ * （steer_rpm 为正时航向角增大，即左轮减速、右轮加速）。
+ * 已经处于伺服状态时只更新前进速度与纠偏量，不重启导航状态机，
+ * 因此可以在每个视觉帧里反复调用实现逐帧纠偏。用 Drive_Stop() 结束。
+ */
+HAL_StatusTypeDef Drive_ForwardSteer(float forward_rpm, float steer_rpm);
+
+/**
  * 设置直线行驶的固定基准转速，单位为 RPM。
  * rpm 为 0 时恢复按剩余距离自动计算转速；有效范围为 0～80 RPM。
  * 原地转向仍使用独立的转向转速，不受本函数影响。

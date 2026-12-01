@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "formula": "distance_mm = a / bbox_height + b",
+  "classes": {
+    "ordinary_supply": { "a": 28340.0923, "b": 68.8806 },   //纯测
+    "core_supply": { "a": 28340.0923, "b": 68.8806 },
+    "casualty": { "a": 28340.0923, "b": 68.8806 },
+    "hazard": { "a": 28340.0923, "b": 68.8806 }
+  }
+}

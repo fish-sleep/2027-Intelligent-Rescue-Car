@@ -1,0 +1,23 @@
+id: rescue_detector
+name: Rescue Detector UART
+version: 1.2.5
+author: Codex
+icon: ''
+desc: Switch target and single-zone t,x,y,line output over UART4
+files:
+  - models\changdi_yolo11_npu.axmodel
+  - models\changdi_yolo11_vnpu.axmodel
+  - models\changdi_yolo11.mud
+  - models\target_yolo11_npu.axmodel
+  - models\target_yolo11_vnpu.axmodel
+  - models\target_yolo11.mud
+  - __init__.py
+  - app.yaml
+  - capture_dataset.py
+  - config.py
+  - distance_calibration.json
+  - distance.py
+  - main.py
+  - protocol.py
+  - rescue_detector_uart.py
+  - wifi_setup.py

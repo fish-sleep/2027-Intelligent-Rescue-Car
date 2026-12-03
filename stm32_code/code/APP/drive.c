@@ -39,7 +39,7 @@
 #define DRIVE_CONTINUOUS_TURN_RPM           (30.0f)
 #define DRIVE_MAX_STEERING_RPM              (30.0f)
 /* PID 默认值：可在运行时由串口1（VOFA+）下发覆盖 */
-#define DRIVE_DISTANCE_KP_DEFAULT           (0.12f)
+#define DRIVE_DISTANCE_KP_DEFAULT           (1.0f)
 #define DRIVE_HEADING_KP_DEFAULT            (0.70f)
 /* 航向 D 项系数，单位 RPM/(度/秒)。先给小值，避免放大陀螺仪噪声；调大更阻尼。 */
 #define DRIVE_HEADING_KD_DEFAULT            (0.28f)
@@ -52,10 +52,16 @@
  * 档位越大加减速越快；理论加速度 = 20000 / (256 - 档位)，单位为 RPM/s。
  * 如需调整小车加速度，只修改下面这个宏定义即可。
  */
-#define DRIVE_MOTOR_ACCELERATION            (20U)
+#define DRIVE_MOTOR_ACCELERATION            (80U)
 
 /* 单次更新时，丢弃超过电机四圈的异常编码器跳变。 */
 #define DRIVE_MAX_ENCODER_DELTA_COUNTS      (262144LL)
+
+
+#define DRIVE_SPEED_CMD_MIN_DELTA_RPM       (1)
+#define DRIVE_SPEED_CMD_MIN_INTERVAL_MS     (40U)
+/* 指令完全不变时的低频刷新周期，防止某条指令丢失后电机长期停在旧速度。 */
+#define DRIVE_SPEED_CMD_REFRESH_MS          (500U)
 
 typedef struct {
     UART_HandleTypeDef *uart;
@@ -110,6 +116,13 @@ static float g_continuous_turn_progress_deg;
 static float g_continuous_turn_last_heading_deg;
 static float g_continuous_turn_direction;
 static float g_continuous_forward_rpm;
+/* 视觉伺服时的差速纠偏量：左轮 = 前进-纠偏，右轮 = 前进+纠偏。 */
+static float g_continuous_forward_steer_rpm;
+/* 速度指令发送闸门的最后一次实际下发记录。 */
+static int16_t g_sent_left_rpm;
+static int16_t g_sent_right_rpm;
+static uint8_t g_sent_valid;
+static uint32_t g_sent_tick;
 volatile int16_t g_drive_last_left_rpm;
 volatile int16_t g_drive_last_right_rpm;
 volatile uint8_t g_drive_last_left_tx_status;
@@ -307,17 +320,60 @@ static HAL_StatusTypeDef drive_send_motor_speed(UART_HandleTypeDef *uart,
     return HAL_UART_Transmit(uart, command, sizeof(command), DRIVE_UART_TIMEOUT_MS);
 }
 
+/* 判断新指令相对上次下发的变化量是否小到可以攒一拍再发。 */
+static uint8_t drive_speed_change_is_small(int16_t left_command_rpm,
+                                            int16_t right_command_rpm,
+                                            uint32_t now)
+{
+    int16_t left_delta;
+    int16_t right_delta;
+    uint32_t elapsed_ms;
+
+    if (g_sent_valid == 0U) return 0U;
+
+    left_delta = (int16_t)((left_command_rpm >= g_sent_left_rpm) ?
+                           (left_command_rpm - g_sent_left_rpm) :
+                           (g_sent_left_rpm - left_command_rpm));
+    right_delta = (int16_t)((right_command_rpm >= g_sent_right_rpm) ?
+                            (right_command_rpm - g_sent_right_rpm) :
+                            (g_sent_right_rpm - right_command_rpm));
+    elapsed_ms = (uint32_t)(now - g_sent_tick);
+
+    if ((left_delta == 0) && (right_delta == 0)) {
+        /* 指令完全没变：只在刷新周期到了才重发一次。 */
+        return (uint8_t)(elapsed_ms < DRIVE_SPEED_CMD_REFRESH_MS);
+    }
+
+    /* 变化量不足一个最小台阶，且距上次下发太近：先攒着。 */
+    return (uint8_t)((left_delta < DRIVE_SPEED_CMD_MIN_DELTA_RPM) &&
+                     (right_delta < DRIVE_SPEED_CMD_MIN_DELTA_RPM) &&
+                     (elapsed_ms < DRIVE_SPEED_CMD_MIN_INTERVAL_MS));
+}
+
 static HAL_StatusTypeDef drive_set_wheel_speeds(float left_rpm, float right_rpm)
 {
     HAL_StatusTypeDef left_status;
     HAL_StatusTypeDef right_status;
     int16_t left_command_rpm;
     int16_t right_command_rpm;
+    uint32_t now;
 
     left_rpm = drive_clampf(left_rpm, DRIVE_MIN_WHEEL_RPM, DRIVE_MAX_FORWARD_RPM);
     right_rpm = drive_clampf(right_rpm, DRIVE_MIN_WHEEL_RPM, DRIVE_MAX_FORWARD_RPM);
     left_command_rpm = drive_round_rpm(left_rpm);
     right_command_rpm = drive_round_rpm(right_rpm);
+
+    /* 发送闸门：抑制连续减速段里低频幅度的重复下发，见上方宏定义说明。 */
+    now = HAL_GetTick();
+    if (drive_speed_change_is_small(left_command_rpm, right_command_rpm,
+                                    now) != 0U) {
+        return HAL_OK;
+    }
+
+    g_sent_valid = 1U;
+    g_sent_left_rpm = left_command_rpm;
+    g_sent_right_rpm = right_command_rpm;
+    g_sent_tick = now;
 
     g_drive_last_left_rpm = left_command_rpm;
     g_drive_last_right_rpm = right_command_rpm;
@@ -350,6 +406,11 @@ static void drive_command_stop(void)
     /* 同步调试变量，避免 VOFA/上位机看到的是上一次的非零指令 */
     g_drive_last_left_rpm = 0;
     g_drive_last_right_rpm = 0;
+    /* 停车指令绕过闸门直接下发，闸门记录也要跟着归零。 */
+    g_sent_valid = 1U;
+    g_sent_left_rpm = 0;
+    g_sent_right_rpm = 0;
+    g_sent_tick = HAL_GetTick();
 }
 
 static void drive_update_imu(uint32_t now)
@@ -689,8 +750,10 @@ static void drive_update_continuous_forward_control(void)
 {
     if (g_continuous_forward_active == 0U) return;
 
-    if (drive_set_wheel_speeds(g_continuous_forward_rpm,
-                               g_continuous_forward_rpm) != HAL_OK) {
+    if (drive_set_wheel_speeds(g_continuous_forward_rpm -
+                               g_continuous_forward_steer_rpm,
+                               g_continuous_forward_rpm +
+                               g_continuous_forward_steer_rpm) != HAL_OK) {
         drive_command_stop();
         g_continuous_forward_active = 0U;
         g_drive_fault_flags |= DRIVE_FAULT_LEFT | DRIVE_FAULT_RIGHT;
@@ -750,6 +813,10 @@ HAL_StatusTypeDef Drive_Init(void)
     memset(&g_left_receiver, 0, sizeof(g_left_receiver));
     memset(&g_right_receiver, 0, sizeof(g_right_receiver));
     g_forward_speed_override_rpm = 0.0f;
+    g_sent_left_rpm = 0;
+    g_sent_right_rpm = 0;
+    g_sent_valid = 0U;
+    g_sent_tick = 0U;
     g_left_receiver.uart = &huart4;
     g_right_receiver.uart = &huart5;
 
@@ -775,6 +842,7 @@ HAL_StatusTypeDef Drive_Init(void)
     g_continuous_turn_last_heading_deg = 0.0f;
     g_continuous_turn_direction = 1.0f;
     g_continuous_forward_rpm = 0.0f;
+    g_continuous_forward_steer_rpm = 0.0f;
     g_pending_reference_heading_deg = 0.0f;
     g_imu_heading_offset_deg = 0.0f;
     g_last_imu_sequence = (CYZ_HasTelemetry() != 0U) ?
@@ -1184,9 +1252,10 @@ HAL_StatusTypeDef Drive_TurnContinuous(float rotation_deg)
     return HAL_OK;
 }
 
-HAL_StatusTypeDef Drive_ForwardContinuous(float rpm)
+static HAL_StatusTypeDef drive_start_continuous_forward(float rpm, float steer_rpm)
 {
     if ((drive_value_is_valid(rpm) == 0U) ||
+        (drive_value_is_valid(steer_rpm) == 0U) ||
         (rpm <= 0.0f) ||
         (g_initialized == 0U) ||
         (Drive_HasValidPose() == 0U) ||
@@ -1204,17 +1273,48 @@ HAL_StatusTypeDef Drive_ForwardContinuous(float rpm)
     g_continuous_forward_rpm = drive_clampf(rpm,
                                              DRIVE_MIN_FORWARD_RPM,
                                              DRIVE_MAX_FORWARD_RPM);
+    g_continuous_forward_steer_rpm = drive_clampf(steer_rpm,
+                                                   -DRIVE_MAX_STEERING_RPM,
+                                                   DRIVE_MAX_STEERING_RPM);
     g_continuous_forward_active = 1U;
     g_state = DRIVE_STATE_MOVING_TO_TARGET;
 
-    if (drive_set_wheel_speeds(g_continuous_forward_rpm,
-                               g_continuous_forward_rpm) != HAL_OK) {
+    if (drive_set_wheel_speeds(g_continuous_forward_rpm -
+                               g_continuous_forward_steer_rpm,
+                               g_continuous_forward_rpm +
+                               g_continuous_forward_steer_rpm) != HAL_OK) {
         drive_command_stop();
         g_continuous_forward_active = 0U;
         g_state = DRIVE_STATE_ERROR;
         return HAL_ERROR;
     }
     return HAL_OK;
+}
+
+HAL_StatusTypeDef Drive_ForwardContinuous(float rpm)
+{
+    return drive_start_continuous_forward(rpm, 0.0f);
+}
+
+HAL_StatusTypeDef Drive_ForwardSteer(float forward_rpm, float steer_rpm)
+{
+    if ((drive_value_is_valid(forward_rpm) == 0U) ||
+        (drive_value_is_valid(steer_rpm) == 0U)) {
+        return HAL_ERROR;
+    }
+
+    if (g_continuous_forward_active != 0U) {
+        /* 已在视觉伺服中：只更新速度与纠偏量，状态机保持不变。 */
+        g_continuous_forward_rpm = drive_clampf(forward_rpm,
+                                                 DRIVE_MIN_FORWARD_RPM,
+                                                 DRIVE_MAX_FORWARD_RPM);
+        g_continuous_forward_steer_rpm = drive_clampf(steer_rpm,
+                                                       -DRIVE_MAX_STEERING_RPM,
+                                                       DRIVE_MAX_STEERING_RPM);
+        return HAL_OK;
+    }
+
+    return drive_start_continuous_forward(forward_rpm, steer_rpm);
 }
 
 void Drive_SetForwardSpeed(float rpm)

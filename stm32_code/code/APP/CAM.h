@@ -7,9 +7,12 @@
 extern "C" {
 #endif
 
-/* 最新一帧最多保存 200 个整数：num,t1,x1,y1,... */
+/* 最新一帧最多保存 200 个整数：num, t1,x1,y1,d1, ... */
 #define CAM_MAX_DATA_VALUES             (200U)
-#define CAM_VALUES_PER_TARGET           (3U)
+/* 目标帧每个目标占 4 个字段：类型、x、y、测距(mm)。 */
+#define CAM_VALUES_PER_TARGET           (4U)
+/* 旧版场地列表帧（已不使用）每个目标占 3 个字段：类型、x、y。 */
+#define CAM_FIELD_VALUES_PER_TARGET     (3U)
 #define CAM_MAX_TARGET_COUNT            ((CAM_MAX_DATA_VALUES - 1U) / \
                                          CAM_VALUES_PER_TARGET)
 
@@ -17,6 +20,7 @@ typedef struct {
     int32_t type;
     int32_t x;
     int32_t y;
+    int32_t distance_mm;   /* 摄像头标定的测距距离，0 表示未知 */
     uint32_t frame_sequence;
 } CAM_Target;
 

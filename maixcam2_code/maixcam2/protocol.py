@@ -2,11 +2,11 @@
 
 一帧完整画面的编码格式为::
 
-    (num,t1,x1,y1,...,tn,xn,yn)\r\n
+    (num,t1,x1,y1,d1,...,tn,xn,yn,dn)\r\n
 
-``x``、``y`` 是目标中心点的像素坐标。投放区帧单独使用 ``(t,x,y,line)``
-格式,其中 ``t`` 为 purple_zone=1(紫色投放区)或 black_boundary=2(黑色边界)。
-``line`` 是标定后的距离(毫米);0 表示未知。
+``x``、``y`` 是目标中心点的像素坐标,``d`` 是该目标的测距距离(毫米);0 表示未知。
+投放区帧单独使用 ``(t,x,y,line)`` 格式,其中 ``t`` 为 purple_zone=1(紫色投放区)
+或 black_boundary=2(黑色边界),``line`` 同样是标定后的距离(毫米);0 表示未知。
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ CLASS_TYPES = (1, 3, 2, 4)
 TYPE_TO_NAME = dict(zip(CLASS_TYPES, CLASS_NAMES))  # 类型编号 -> 类别名,供解码校验
 ZONE_TYPES = (1, 2)  # purple_zone=1, black_boundary=2(投放区类型编号)
 MODE_COMMANDS = (b"WULIAO", b"CHANGDI")  # 上位机下发的模式切换命令
+TARGET_FIELDS = 4  # 每个目标占 类型,x,y,测距 共四个字段
 
 
 class CommandParser:
@@ -89,7 +90,13 @@ def build_frame(detections: list[dict], width: int, height: int) -> dict:
         box_height = max(1.0, float(detection["h"]))
         center_x = _clamp(int(round(box_x + box_width / 2)), 0, width - 1)
         center_y = _clamp(int(round(box_y + box_height / 2)), 0, height - 1)
-        objects.append([CLASS_TYPES[class_id], center_x, center_y])
+        # 测距由检测框高度反推,限制在 uint16 范围内,0 表示未知
+        distance_mm = _clamp(
+            int(round(float(detection.get("distance", 0)))), 0, 65535
+        )
+        objects.append(
+            [CLASS_TYPES[class_id], center_x, center_y, distance_mm]
+        )
 
     # 按 x、y、类型排序,保证同一画面的输出顺序稳定(从左到右),便于下位机解析。
     objects.sort(key=lambda item: (item[1], item[2], item[0]))
@@ -99,7 +106,8 @@ def build_frame(detections: list[dict], width: int, height: int) -> dict:
 def encode_frame(detections: list[dict], width: int, height: int) -> str:
     """按约定的 ASCII 格式编码当前画面。
 
-    输出形如 "(2,1,100,200,4,50,60)\\r\\n":目标数量 + 每个目标的 类型,x,y。
+    输出形如 "(2,1,100,200,850,4,50,60,0)\\r\\n":
+    目标数量 + 每个目标的 类型,x,y,测距(mm)。
     """
     frame = build_frame(detections, width, height)
     fields = [frame["num"]]
@@ -122,8 +130,8 @@ def decode_frame(line: str) -> dict:
     num = fields[0]
     if num < 0:
         raise ValueError("num must be non-negative")
-    # 每个目标占 3 个字段(类型、x、y),总字段数必须与 num 一致
-    expected_length = 1 + 3 * num
+    # 每个目标占 4 个字段(类型、x、y、测距),总字段数必须与 num 一致
+    expected_length = 1 + TARGET_FIELDS * num
     if len(fields) != expected_length:
         raise ValueError(
             "frame length does not match num: expected {}, got {}".format(
@@ -133,12 +141,12 @@ def decode_frame(line: str) -> dict:
 
     objects = []
     for index in range(num):
-        offset = 1 + index * 3
-        item = fields[offset : offset + 3]
+        offset = 1 + index * TARGET_FIELDS
+        item = fields[offset : offset + TARGET_FIELDS]
         if item[0] not in TYPE_TO_NAME:
             raise ValueError("invalid target type: {}".format(item[0]))
-        if any(value < 0 for value in item[1:]):
-            raise ValueError("position must be non-negative")
+        if any(value < 0 for value in item[1:4]):
+            raise ValueError("position and distance must be non-negative")
         objects.append(item)
     return {"num": num, "objects": objects}
 

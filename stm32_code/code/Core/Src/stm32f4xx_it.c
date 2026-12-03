@@ -26,7 +26,7 @@
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN TD */
-#include "usart.h"
+
 /* USER CODE END TD */
 
 /* Private define ------------------------------------------------------------*/
@@ -355,19 +355,7 @@ void DMA1_Stream7_IRQHandler(void)
 void UART4_IRQHandler(void)
 {
   /* USER CODE BEGIN UART4_IRQn 0 */
-#if 0 /* Legacy shared DMA/IDLE receiver; drive.c uses independent Receive_IT streams. */
-	{
-		__HAL_UART_CLEAR_IDLEFLAG(&huart4); // ���IDLE��־
 
-		HAL_UART_DMAStop(&huart4); // ֹͣDMA��Ϊ����������DMA���Ͷ�������
-
-		rxCount = CMD_LEN - __HAL_DMA_GET_COUNTER(&hdma_uart4_rx);
-		 
-		rxFrameFlag = true; // ��λһ֡���������ϱ�־λ
-		
-		HAL_UART_Receive_DMA(&huart4, (uint8_t *)rxCmd, CMD_LEN);
-	}
-#endif
   /* USER CODE END UART4_IRQn 0 */
   HAL_UART_IRQHandler(&huart4);
   /* USER CODE BEGIN UART4_IRQn 1 */
@@ -381,19 +369,7 @@ void UART4_IRQHandler(void)
 void UART5_IRQHandler(void)
 {
   /* USER CODE BEGIN UART5_IRQn 0 */
-#if 0 /* Legacy shared DMA/IDLE receiver; drive.c uses independent Receive_IT streams. */
-	{
-		__HAL_UART_CLEAR_IDLEFLAG(&huart5); // ���IDLE��־
 
-		HAL_UART_DMAStop(&huart5); // ֹͣDMA��Ϊ����������DMA���Ͷ�������
-
-		rxCount = CMD_LEN - __HAL_DMA_GET_COUNTER(&hdma_uart5_rx);
-		 
-		rxFrameFlag = true; // ��λһ֡���������ϱ�־λ
-		
-		HAL_UART_Receive_DMA(&huart5, (uint8_t *)rxCmd, CMD_LEN);
-	}
-#endif
   /* USER CODE END UART5_IRQn 0 */
   HAL_UART_IRQHandler(&huart5);
   /* USER CODE BEGIN UART5_IRQn 1 */

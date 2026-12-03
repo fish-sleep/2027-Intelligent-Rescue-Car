@@ -21,10 +21,7 @@
 #include "usart.h"
 
 /* USER CODE BEGIN 0 */
-__IO bool rxFrameFlag = false;
-__IO uint8_t rxCmd[CMD_LEN] = {0};
-__IO uint8_t rxCount = 0;
-#include "stdio.h"
+
 /* USER CODE END 0 */
 
 UART_HandleTypeDef huart4;
@@ -586,10 +583,6 @@ void HAL_UART_MspDeInit(UART_HandleTypeDef* uartHandle)
 }
 
 /* USER CODE BEGIN 1 */
-//int fputc(int ch, FILE *f) 
-//{
-//   HAL_UART_Transmit(&huart1, (uint8_t *)&ch, 1, 0xffff);
-//   return ch;
-//}
+
 /* USER CODE END 1 */
 

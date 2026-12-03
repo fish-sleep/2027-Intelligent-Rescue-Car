@@ -236,8 +236,8 @@ def draw_mode_indicator(frame, mode):
     )
 
 
-def detect_targets(detector, frame):
-    """目标模式:检测所有目标,取前 MAX_TARGETS 个,画框并生成 ASCII 帧。"""
+def detect_targets(detector, frame, distance_estimator):
+    """目标模式:检测所有目标,逐个估算测距,画框并生成 ASCII 帧。"""
     objects = detector.detect(
         frame,
         conf_th=config.CONFIDENCE_THRESHOLD,
@@ -249,6 +249,12 @@ def detect_targets(detector, frame):
     for obj in selected:
         center_x = int(round(obj.x + obj.w / 2))
         center_y = int(round(obj.y + obj.h / 2))
+        # 测距由检测框高度反推,协议里 0 表示未知
+        distance_mm = (
+            distance_estimator.estimate(obj.class_id, obj.w, obj.h)
+            if distance_estimator is not None
+            else 0
+        )
         detections.append(
             {
                 "class_id": obj.class_id,
@@ -256,16 +262,18 @@ def detect_targets(detector, frame):
                 "y": obj.y,
                 "w": obj.w,
                 "h": obj.h,
+                "distance": distance_mm,
             }
         )
         target_type = CLASS_TYPES[obj.class_id]  # 协议约定的目标类型编号
         frame.draw_rect(obj.x, obj.y, obj.w, obj.h, color=image.COLOR_RED, thickness=2)
-        # 框上方标注:类型、置信度、中心坐标
+        # 框上方标注:类型、置信度、中心坐标、测距
         frame.draw_string(
             obj.x,
             max(0, obj.y - 18),
-            "T{} {:.0f}% ({},{})".format(
-                target_type, obj.score * 100, center_x, center_y
+            "T{} {:.0f}% ({},{}) D{}".format(
+                target_type, obj.score * 100, center_x, center_y,
+                "{}mm".format(distance_mm) if distance_mm else "?",
             ),
             color=image.Color.from_rgb(0, 0, 0),
         )
@@ -332,6 +340,10 @@ def main():
     """主流程:加载模型、初始化串口/相机,循环检测并每帧发送一帧 ASCII 数据。"""
     target_detector = RawYOLO11Detector(config.TARGET_MODEL_PATH)  # 目标检测模型
     target_labels = validate_detector(target_detector, config.EXPECTED_LABELS)
+    # 物料模式也要报测距:用同一份标定文件,按目标类别高度反推距离
+    target_distance_estimator = DistanceEstimator(
+        config.DISTANCE_CALIBRATION_PATH, target_labels
+    )
     zone_detector = None  # 投放区模型延迟加载(收到 CHANGDI 命令时才创建)
     zone_distance_estimator = None  # 投放区距离估计器
     mode = MODE_TARGET  # 默认处于目标检测模式
@@ -379,7 +391,7 @@ def main():
         frame = cam.read()
         # 按当前模式推理,生成要发送的 ASCII 帧
         if mode == MODE_TARGET:
-            payload = detect_targets(target_detector, frame)
+            payload = detect_targets(target_detector, frame, target_distance_estimator)
         else:
             payload = detect_zone(
                 zone_detector,

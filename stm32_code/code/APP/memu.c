@@ -19,6 +19,7 @@ typedef enum {
     MEMU_RESCUE_BLUE_ESCAPE_RETURN_TURN,
     MEMU_RESCUE_BLUE_ESCAPE_FINAL_BACKWARD,
     MEMU_RESCUE_WAIT_CAPTURE_FRAME_OPEN,
+    MEMU_RESCUE_WAIT_CAPTURE_DISTANCE,
     MEMU_RESCUE_WAIT_CAPTURE_FORWARD,
     MEMU_RESCUE_WAIT_FRAME_CLOSE,
     MEMU_RESCUE_WAIT_CAMERA_LOWER,
@@ -80,7 +81,20 @@ typedef enum {
 #define MEMU_APPROACH_FAR_Y_MIN            (20)
 #define MEMU_APPROACH_MIN_STEP_MM          (30.0f)
 #define MEMU_CAPTURE_FORWARD_MM            (100.0f)
+/*
+ * 开框后的前进量改由摄像头对目标的测距决定：
+ * 测距为 0（未知）时退回 MEMU_CAPTURE_FINAL_FORWARD_MM，
+ * 超过 MEMU_CAPTURE_FORWARD_MAX_MM 时按上限截断，避免误检导致冲太远。
+ */
 #define MEMU_CAPTURE_FINAL_FORWARD_MM      (150.0f)
+#define MEMU_CAPTURE_FORWARD_MAX_MM        (1500.0f)
+/*
+ * 测距采样：停车后连续取 5 帧目标测距，去掉最大值和最小值，
+ * 用剩下 3 个的平均值作为前进量，避免单帧抖动。
+ */
+#define MEMU_CAPTURE_DISTANCE_SAMPLES      (5U)
+/* 采样的帧数上限：目标丢失时不能无限等，到上限就用已有样本。 */
+#define MEMU_CAPTURE_DISTANCE_MAX_FRAMES   (30U)
 #define MEMU_BLUE_ESCAPE_MOVE_MM           (200.0f)
 #define MEMU_BLUE_ESCAPE_TURN_DEG          (50.0f)
 #define MEMU_BLUE_ESCAPE_X_MIDDLE          (330)
@@ -159,6 +173,17 @@ static uint32_t g_field_purple_tick;
 static uint8_t g_field_purple_seen;
 /* 进入视觉伺服的时刻，用于接近超时保护。 */
 static uint32_t g_field_approach_start_tick;
+/* 本次框取要前进的距离，由摄像头对目标的测距决定。 */
+static float g_capture_forward_mm = MEMU_CAPTURE_FINAL_FORWARD_MM;
+/* 测距采样：正在采样的目标特征 + 已采样本。 */
+static int32_t g_capture_distance_samples[MEMU_CAPTURE_DISTANCE_SAMPLES];
+static uint8_t g_capture_distance_count;
+static uint8_t g_capture_distance_frames;
+static int32_t g_capture_sample_type;
+static int32_t g_capture_sample_x;
+static int32_t g_capture_sample_y;
+/* 框取前进期间冻结画面处理，避免识别到别的物料干扰状态机。 */
+static uint8_t g_capture_frame_lock;
 static uint8_t g_secondary_lock_type;
 static uint8_t g_inspection_frame_count;
 static uint8_t g_inspection_success_count;
@@ -413,9 +438,134 @@ static uint8_t MEMU_FindBestGreenTarget(const CAM_Target *targets,
     return found;
 }
 
-/* 开始框取：先把机械框张开(0°)罩住物体，等伺服稳定后再前进。 */
-static HAL_StatusTypeDef MEMU_StartCapture(void)
+/* 清空测距采样状态。 */
+static void MEMU_ResetCaptureDistance(void)
 {
+    uint8_t index;
+
+    for (index = 0U; index < (uint8_t)MEMU_CAPTURE_DISTANCE_SAMPLES; index++) {
+        g_capture_distance_samples[index] = 0;
+    }
+    g_capture_distance_count = 0U;
+    g_capture_distance_frames = 0U;
+    g_capture_sample_type = 0;
+    g_capture_sample_x = 0;
+    g_capture_sample_y = 0;
+}
+
+/*
+ * 对已采样本排序，去掉最大值和最小值，返回剩余样本的平均值。
+ * 样本不足 3 个时退化为普通平均；一个样本都没有时返回 0。
+ */
+static int32_t MEMU_AverageTrimmedDistance(void)
+{
+    int32_t sorted[MEMU_CAPTURE_DISTANCE_SAMPLES];
+    uint8_t count;
+    uint8_t index;
+    uint8_t insert_at;
+    int32_t carried;
+    int32_t sum;
+
+    count = g_capture_distance_count;
+    if (count == 0U) return 0;
+    if (count > (uint8_t)MEMU_CAPTURE_DISTANCE_SAMPLES) {
+        count = (uint8_t)MEMU_CAPTURE_DISTANCE_SAMPLES;
+    }
+
+    for (index = 0U; index < count; index++) {
+        sorted[index] = g_capture_distance_samples[index];
+    }
+    /* 插入排序：样本最多 5 个，代价可以忽略。 */
+    for (index = 1U; index < count; index++) {
+        carried = sorted[index];
+        insert_at = index;
+        while ((insert_at > 0U) && (sorted[insert_at - 1U] > carried)) {
+            sorted[insert_at] = sorted[insert_at - 1U];
+            insert_at--;
+        }
+        sorted[insert_at] = carried;
+    }
+
+    if (count < 3U) {
+        sum = 0;
+        for (index = 0U; index < count; index++) sum += sorted[index];
+        return sum / (int32_t)count;
+    }
+
+    /* 去掉最小的 sorted[0] 和最大的 sorted[count-1]。 */
+    sum = 0;
+    for (index = 1U; index < (uint8_t)(count - 1U); index++) {
+        sum += sorted[index];
+    }
+    return sum / (int32_t)(count - 2U);
+}
+
+/*
+ * 在当前画面里找到与采样目标同类型、且位置最接近的一个目标，
+ * 用它本帧的测距作为样本；找不到返回 0。
+ */
+static uint8_t MEMU_FindSampleTarget(const CAM_Target *targets,
+                                     uint8_t target_count,
+                                     CAM_Target *found_target)
+{
+    uint8_t index;
+    uint8_t found;
+    int32_t score;
+    int32_t best_score;
+
+    if ((targets == NULL) || (found_target == NULL) || (target_count == 0U)) {
+        return 0U;
+    }
+
+    found = 0U;
+    best_score = 0;
+    for (index = 0U; index < target_count; index++) {
+        if (targets[index].type != g_capture_sample_type) continue;
+
+        score = MEMU_AbsI32(targets[index].x - g_capture_sample_x) +
+                MEMU_AbsI32(targets[index].y - g_capture_sample_y);
+        if ((found == 0U) || (score < best_score)) {
+            *found_target = targets[index];
+            best_score = score;
+            found = 1U;
+        }
+    }
+    return found;
+}
+
+/*
+ * 进入测距采样：停车后连续取若干帧同一目标的测距，
+ * 取去掉极值后的平均值作为框取前进距离。
+ */
+static HAL_StatusTypeDef MEMU_BeginDistanceSampling(const CAM_Target *target)
+{
+    if (target == NULL) return HAL_ERROR;
+
+    Drive_Stop();
+    MEMU_ResetCaptureDistance();
+    g_capture_sample_type = target->type;
+    g_capture_sample_x = target->x;
+    g_capture_sample_y = target->y;
+    g_rescue_state = MEMU_RESCUE_WAIT_CAPTURE_DISTANCE;
+    return HAL_OK;
+}
+
+/*
+ * 开始框取：先把机械框张开(0°)，等伺服稳定后按 forward_mm 前进。
+ * forward_mm 取摄像头对目标的测距；无效时退回固定值，超限时截断。
+ */
+static HAL_StatusTypeDef MEMU_StartCapture(float forward_mm)
+{
+    if (forward_mm <= 0.0f) {
+        forward_mm = MEMU_CAPTURE_FINAL_FORWARD_MM;
+    } else if (forward_mm > MEMU_CAPTURE_FORWARD_MAX_MM) {
+        forward_mm = MEMU_CAPTURE_FORWARD_MAX_MM;
+    }
+    g_capture_forward_mm = forward_mm;
+
+    /* 从这里开始到框闭合，画面处理冻结，避免中途识别到别的物料。 */
+    g_capture_frame_lock = 1U;
+
     if (Servo_SetAngle(2U, MEMU_CONFIRM_FRAME_OPEN_DEG) != HAL_OK) {
         return HAL_ERROR;
     }
@@ -445,11 +595,6 @@ static HAL_StatusTypeDef MEMU_AdjustToGreenTarget(const CAM_Target *target,
          (target->x > MEMU_FIRST_GREEN_X_MAX))) {
         /* 紧密多目标组固定向右转 5°，直到所选目标 X 合格。 */
         status = MEMU_TurnRelative(MEMU_GREEN_ALIGN_STEP_DEG);
-    } else if (target->y < MEMU_FIRST_GREEN_Y_MIN) {
-        /* 普通分支先调 Y；紧密组则在 X 合格后才会进入这里。 */
-        status = Go_Line_mm(MEMU_CAPTURE_FORWARD_MM);
-    } else if (target->y > MEMU_FIRST_GREEN_Y_MAX) {
-        status = MEMU_MoveBackward(MEMU_APPROACH_MIN_STEP_MM);
     } else if (target->x > MEMU_FIRST_GREEN_X_MAX) {
         /* X>330 时小车向右转 5°。 */
         status = MEMU_TurnRelative(MEMU_GREEN_ALIGN_STEP_DEG);
@@ -457,8 +602,11 @@ static HAL_StatusTypeDef MEMU_AdjustToGreenTarget(const CAM_Target *target,
         /* X<280 时小车向左转 5°。 */
         status = MEMU_TurnRelative(-MEMU_GREEN_ALIGN_STEP_DEG);
     } else {
-        /* Y=250～350 且 X=280～330，先张开机械框，再前进 150 mm 框取。 */
-        return MEMU_StartCapture();
+        /*
+         * 横向已对准画面中间，进入测距采样：停稳后连续取 5 帧目标测距，
+         * 去掉极值取平均作为前进量，纵向不再用像素阈值试探。
+         */
+        return MEMU_BeginDistanceSampling(target);
     }
 
     if (status == HAL_OK) g_rescue_state = MEMU_RESCUE_WAIT_TARGET_ADJUST;
@@ -478,29 +626,30 @@ static uint8_t MEMU_TargetMatchesSecondaryLock(int32_t target_type)
 }
 
 /* 第二轮起：锁定离窗口中心最近的可框目标，并把冲突目标移出窗口。 */
-static HAL_StatusTypeDef MEMU_AdjustSecondaryTargetGroup(
-    const CAM_Target *targets,
-    uint8_t target_count)
+/*
+ * 在副窗口里选一个允许框取的目标：跳过蓝色，并遵守当前的类别锁定；
+ * 取离副窗口中心最近的。第二轮起框取前用它取测距值。
+ */
+static uint8_t MEMU_FindSecondaryTarget(const CAM_Target *targets,
+                                        uint8_t target_count,
+                                        CAM_Target *selected_target)
 {
-    CAM_Target selected_target;
-    CAM_Target conflict_target;
-    HAL_StatusTypeDef status;
     uint8_t pass;
     uint8_t index;
-    uint8_t selected_found;
-    uint8_t conflict_found;
+    uint8_t found;
     int32_t center_x;
     int32_t center_y;
     int32_t score;
     int32_t best_score;
-    int32_t delta_x;
-    int32_t delta_y;
 
-    if ((targets == NULL) || (target_count == 0U)) return HAL_ERROR;
+    if ((targets == NULL) || (selected_target == NULL) ||
+        (target_count == 0U)) {
+        return 0U;
+    }
 
     center_x = (MEMU_SECONDARY_X_MIN + MEMU_SECONDARY_X_MAX) / 2;
     center_y = (MEMU_SECONDARY_Y_MIN + MEMU_SECONDARY_Y_MAX) / 2;
-    selected_found = 0U;
+    found = 0U;
 
     for (pass = 0U; pass < 2U; pass++) {
         best_score = 0;
@@ -513,17 +662,39 @@ static HAL_StatusTypeDef MEMU_AdjustSecondaryTargetGroup(
 
             score = MEMU_AbsI32(targets[index].x - center_x) +
                     MEMU_AbsI32(targets[index].y - center_y);
-            if ((selected_found == 0U) || (score < best_score)) {
-                selected_target = targets[index];
+            if ((found == 0U) || (score < best_score)) {
+                *selected_target = targets[index];
                 best_score = score;
-                selected_found = 1U;
+                found = 1U;
             }
         }
-        if (selected_found != 0U) break;
+        if (found != 0U) break;
         g_secondary_lock_type = MEMU_SECONDARY_LOCK_NONE;
     }
 
-    if (selected_found == 0U) return HAL_ERROR;
+    return found;
+}
+
+static HAL_StatusTypeDef MEMU_AdjustSecondaryTargetGroup(
+    const CAM_Target *targets,
+    uint8_t target_count)
+{
+    CAM_Target selected_target;
+    CAM_Target conflict_target;
+    HAL_StatusTypeDef status;
+    uint8_t index;
+    uint8_t conflict_found;
+    int32_t score;
+    int32_t best_score;
+    int32_t delta_x;
+    int32_t delta_y;
+
+    if ((targets == NULL) || (target_count == 0U)) return HAL_ERROR;
+
+    if (MEMU_FindSecondaryTarget(targets, target_count,
+                                 &selected_target) == 0U) {
+        return HAL_ERROR;
+    }
     if (g_secondary_lock_type == MEMU_SECONDARY_LOCK_NONE) {
         g_secondary_lock_type =
             (selected_target.type == (int32_t)MEMU_ORANGE_TARGET_TYPE) ?
@@ -561,7 +732,7 @@ static HAL_StatusTypeDef MEMU_AdjustSecondaryTargetGroup(
 
         if (conflict_found == 0U) {
             g_secondary_lock_type = MEMU_SECONDARY_LOCK_NONE;
-            return MEMU_StartCapture();
+            return MEMU_BeginDistanceSampling(&selected_target);
         }
 
         delta_x = conflict_target.x - selected_target.x;
@@ -593,6 +764,9 @@ HAL_StatusTypeDef MEMU_Init(void)
     g_reject_blue_behind = 0U;
     g_blue_escape_first_turn_deg = 0.0f;
     g_blue_escape_return_turn_deg = 0.0f;
+    MEMU_ResetCaptureDistance();
+    g_capture_frame_lock = 0U;
+    g_capture_forward_mm = MEMU_CAPTURE_FINAL_FORWARD_MM;
     MEMU_ResetFieldVision();
     Drive_SetForwardSpeed(0.0f);
     if (CAM_SendCommand(MEMU_CAMERA_START_COMMAND) != HAL_OK) {
@@ -657,6 +831,14 @@ void MEMU_Run(void)
     now = HAL_GetTick();
     frame_sequence = CAM_FrameSequence;
     new_frame = (uint8_t)(frame_sequence != g_rescue_last_frame_sequence);
+    if (g_capture_frame_lock != 0U) {
+        /*
+         * 框取推进期间冻结画面处理：既不再解析新帧，也不让状态机
+         * 通过 new_frame 看到画面变化，避免识别到别的物料而混乱。
+         * 解锁后第一帧会立刻被当成新帧使用。
+         */
+        new_frame = 0U;
+    }
     target_found = 0U;
     band_target_count = 0U;
     green_target_count = 0U;
@@ -910,9 +1092,12 @@ void MEMU_Run(void)
                     MEMU_RescueFail();
                 }
             } else if (START_FLAG != 0U) {
-                /* 第二轮起目标已进入指定窗口，先张开机械框，再前进框取。 */
+                /* 第二轮起目标已进入指定窗口：先采样测距，再按平均值框取。 */
                 g_secondary_lock_type = MEMU_SECONDARY_LOCK_NONE;
-                if (MEMU_StartCapture() != HAL_OK) {
+                if ((MEMU_FindSecondaryTarget(g_camera_targets,
+                                              camera_target_count,
+                                              &g_rescue_target) == 0U) ||
+                    (MEMU_BeginDistanceSampling(&g_rescue_target) != HAL_OK)) {
                     MEMU_RescueFail();
                 }
             } else {
@@ -1015,11 +1200,49 @@ void MEMU_Run(void)
             }
             break;
 
+        case MEMU_RESCUE_WAIT_CAPTURE_DISTANCE:
+            /*
+             * 停车连续采样同一目标的测距：攒够 MEMU_CAPTURE_DISTANCE_SAMPLES
+             * 帧，或到达帧数上限后，用去掉极值的平均值作为框取前进量。
+             */
+            if (Drive_GetState() == DRIVE_STATE_ERROR) {
+                MEMU_RescueFail();
+                break;
+            }
+            if (new_frame == 0U) break;
+
+            g_capture_distance_frames++;
+            {
+                CAM_Target sample_target;
+
+                if ((MEMU_FindSampleTarget(g_camera_targets,
+                                           camera_target_count,
+                                           &sample_target) != 0U) &&
+                    (sample_target.distance_mm > 0) &&
+                    (g_capture_distance_count <
+                     (uint8_t)MEMU_CAPTURE_DISTANCE_SAMPLES)) {
+                    g_capture_distance_samples[g_capture_distance_count] =
+                        sample_target.distance_mm;
+                    g_capture_distance_count++;
+                }
+            }
+
+            if ((g_capture_distance_count >=
+                 (uint8_t)MEMU_CAPTURE_DISTANCE_SAMPLES) ||
+                (g_capture_distance_frames >=
+                 (uint8_t)MEMU_CAPTURE_DISTANCE_MAX_FRAMES)) {
+                if (MEMU_StartCapture(
+                        (float)MEMU_AverageTrimmedDistance()) != HAL_OK) {
+                    MEMU_RescueFail();
+                }
+            }
+            break;
+
         case MEMU_RESCUE_WAIT_CAPTURE_FRAME_OPEN:
-            /* 机械框张开(0°)后等伺服稳定，再前进 150mm 罩住物体。 */
+            /* 机械框张开(0°)后等伺服稳定，再按测距前进框住物体。 */
             if ((uint32_t)(now - g_rescue_servo_start_tick) >=
                 MEMU_SERVO_SETTLE_MS) {
-                if (Go_Line_mm(MEMU_CAPTURE_FINAL_FORWARD_MM) == HAL_OK) {
+                if (Go_Line_mm(g_capture_forward_mm) == HAL_OK) {
                     g_rescue_state = MEMU_RESCUE_WAIT_CAPTURE_FORWARD;
                 } else {
                     MEMU_RescueFail();
@@ -1060,6 +1283,7 @@ void MEMU_Run(void)
             if ((uint32_t)(now - g_rescue_servo_start_tick) >=
                 MEMU_SERVO_SETTLE_MS) {
                 /* 丢弃镜头下降期间的画面，复检只使用 40° 停稳后的新帧。 */
+                g_capture_frame_lock = 0U;
                 g_rescue_last_frame_sequence = CAM_FrameSequence;
                 g_inspection_frame_count = 0U;
                 g_inspection_success_count = 0U;

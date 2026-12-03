@@ -105,11 +105,13 @@ static uint8_t cam_frame_is_valid(void)
         }
 
         expected_value_count = 1U +
-                               (uint32_t)target_count * CAM_VALUES_PER_TARGET;
+                               (uint32_t)target_count *
+                               CAM_FIELD_VALUES_PER_TARGET;
         if ((uint32_t)g_parsing_count != expected_value_count) return 0U;
 
         /* 场地模式：1 为紫色场地，2 为黑色分界线，坐标在 640×480 内。 */
-        for (index = 1U; index < g_parsing_count; index += CAM_VALUES_PER_TARGET) {
+        for (index = 1U; index < g_parsing_count;
+             index += CAM_FIELD_VALUES_PER_TARGET) {
             if ((g_parsing_values[index] < 1) ||
                 (g_parsing_values[index] > 2) ||
                 (g_parsing_values[index + 1U] < 0) ||
@@ -132,10 +134,13 @@ static uint8_t cam_frame_is_valid(void)
                            (uint32_t)target_count * CAM_VALUES_PER_TARGET;
     if ((uint32_t)g_parsing_count != expected_value_count) return 0U;
 
-    /* 每个目标的类型只能是 1：绿、2：橙、3：黑、4：蓝。 */
+    /* 每个目标：类型只能 1：绿、2：橙、3：黑、4：蓝；x、y、测距均不能为负。 */
     for (index = 1U; index < g_parsing_count; index += CAM_VALUES_PER_TARGET) {
         if ((g_parsing_values[index] < 1) ||
-            (g_parsing_values[index] > 4)) {
+            (g_parsing_values[index] > 4) ||
+            (g_parsing_values[index + 1U] < 0) ||
+            (g_parsing_values[index + 2U] < 0) ||
+            (g_parsing_values[index + 3U] < 0)) {
             return 0U;
         }
     }
@@ -275,12 +280,13 @@ uint8_t CAM_FindTarget(uint8_t target_type, CAM_Target *target)
             ((uint32_t)target_count <= CAM_MAX_TARGET_COUNT) &&
             ((uint32_t)value_count ==
              (1U + (uint32_t)target_count * CAM_VALUES_PER_TARGET))) {
-            for (index = 1U; (index + 2U) < value_count;
+            for (index = 1U; (index + 3U) < value_count;
                  index += CAM_VALUES_PER_TARGET) {
                 if (CAM_Data[index] == (int32_t)target_type) {
                     target->type = CAM_Data[index];
                     target->x = CAM_Data[index + 1U];
                     target->y = CAM_Data[index + 2U];
+                    target->distance_mm = CAM_Data[index + 3U];
                     target->frame_sequence = frame_sequence;
                     found = 1U;
                     break;
@@ -300,6 +306,7 @@ uint8_t CAM_GetTargets(CAM_Target *targets, uint8_t capacity)
     int32_t target_count;
     uint16_t value_count;
     uint16_t index;
+    uint8_t step;
     uint8_t copied_count;
 
     if ((targets == NULL) || (capacity == 0U)) return 0U;
@@ -310,8 +317,14 @@ uint8_t CAM_GetTargets(CAM_Target *targets, uint8_t capacity)
     __disable_irq();
     frame_sequence = CAM_FrameSequence;
     value_count = CAM_DataCount;
-    max_target_count = (CAM_ModeFlag == CAM_MODE_FLAG_FIELD_LIST) ?
-                       CAM_MAX_FIELD_TARGET_COUNT : CAM_MAX_TARGET_COUNT;
+    /* 目标列表帧每目标 4 字段（含测距），旧场地列表帧每目标 3 字段。 */
+    if (CAM_ModeFlag == CAM_MODE_FLAG_FIELD_LIST) {
+        step = (uint8_t)CAM_FIELD_VALUES_PER_TARGET;
+        max_target_count = CAM_MAX_FIELD_TARGET_COUNT;
+    } else {
+        step = (uint8_t)CAM_VALUES_PER_TARGET;
+        max_target_count = CAM_MAX_TARGET_COUNT;
+    }
     if (((CAM_ModeFlag == CAM_MODE_FLAG_TARGET) ||
          (CAM_ModeFlag == CAM_MODE_FLAG_FIELD_LIST)) &&
         (frame_sequence != 0U) && (value_count > 0U) &&
@@ -320,14 +333,17 @@ uint8_t CAM_GetTargets(CAM_Target *targets, uint8_t capacity)
         if ((target_count >= 0) &&
             ((uint32_t)target_count <= max_target_count) &&
             ((uint32_t)value_count ==
-             (1U + (uint32_t)target_count * CAM_VALUES_PER_TARGET))) {
+             (1U + (uint32_t)target_count * step))) {
             for (index = 1U;
-                 ((index + 2U) < value_count) &&
+                 ((uint16_t)(index + step - 1U) < value_count) &&
                  (copied_count < capacity);
-                 index += CAM_VALUES_PER_TARGET) {
+                 index = (uint16_t)(index + step)) {
                 targets[copied_count].type = CAM_Data[index];
                 targets[copied_count].x = CAM_Data[index + 1U];
                 targets[copied_count].y = CAM_Data[index + 2U];
+                targets[copied_count].distance_mm =
+                    (step == (uint8_t)CAM_VALUES_PER_TARGET) ?
+                    CAM_Data[index + 3U] : 0;
                 targets[copied_count].frame_sequence = frame_sequence;
                 copied_count++;
             }

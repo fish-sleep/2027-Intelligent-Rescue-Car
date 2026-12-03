@@ -1,47 +1,47 @@
-#include "memu.h"
+#include "Menu.h"
 
 #include "CAM.h"
-#include "drive.h"
+#include "Car_drive.h"
 #include "servo.h"
 
 #include <math.h>
 
 typedef enum {
-    MEMU_RESCUE_WAIT_START_CENTER = 0,
-    MEMU_RESCUE_WAIT_START_FRAME,
-    MEMU_RESCUE_SEARCH,
-    MEMU_RESCUE_SEARCH_TURNING,
-    MEMU_RESCUE_TRACKING,
-    MEMU_RESCUE_WAIT_TARGET_ADJUST,
-    MEMU_RESCUE_BLUE_ESCAPE_FORWARD,
-    MEMU_RESCUE_BLUE_ESCAPE_FIRST_TURN,
-    MEMU_RESCUE_BLUE_ESCAPE_FIRST_BACKWARD,
-    MEMU_RESCUE_BLUE_ESCAPE_RETURN_TURN,
-    MEMU_RESCUE_BLUE_ESCAPE_FINAL_BACKWARD,
-    MEMU_RESCUE_WAIT_CAPTURE_FRAME_OPEN,
-    MEMU_RESCUE_WAIT_CAPTURE_DISTANCE,
-    MEMU_RESCUE_WAIT_CAPTURE_FORWARD,
-    MEMU_RESCUE_WAIT_FRAME_CLOSE,
-    MEMU_RESCUE_WAIT_CAMERA_LOWER,
-    MEMU_RESCUE_WAIT_CAMERA_INSPECTION,
-    MEMU_RESCUE_WAIT_CONFIRM_FRAME_OPEN,
-    MEMU_RESCUE_START_FIELD_NAVIGATION,
-    MEMU_RESCUE_WAIT_REJECT_FRAME_OPEN,
-    MEMU_RESCUE_WAIT_REJECT_BACKWARD,
-    MEMU_RESCUE_WAIT_REJECT_FRAME_RETURN,
-    MEMU_RESCUE_WAIT_REJECT_BLUE_FORWARD,
-    MEMU_RESCUE_WAIT_REJECT_BLUE_LEFT_TURN,
-    MEMU_RESCUE_WAIT_FINAL_HEADING,
-    MEMU_RESCUE_FIELD_NAVIGATION,      /* 放置区导航：朝放置区地点 1 直行。 */
-    MEMU_RESCUE_FIELD_ALIGN_POSTURE,   /* 放置区摆正姿态：航向修正到 -90°。 */
-    MEMU_RESCUE_FIELD_APPROACH,        /* 视觉伺服接近物料区，机械框保持闭合。 */
-    MEMU_RESCUE_FIELD_DROP_FRAME_OPEN, /* 到位停车、开框并等待舵机到位。 */
-    MEMU_RESCUE_FIELD_PUSH_FORWARD,    /* 开框后前进固定距离，把物资推进去。 */
-    MEMU_RESCUE_FIELD_BACK_OFF,        /* 后退固定距离，离开投放点。 */
-    MEMU_RESCUE_FIELD_RETREAT,         /* 闭框后倒车撤退，并切回物资识别。 */
-    MEMU_RESCUE_WAIT_RESTART_HEADING,
-    MEMU_RESCUE_STOPPED,
-    MEMU_RESCUE_ERROR
+    RESCUE_WAIT_START_CENTER = 0,
+    RESCUE_WAIT_START_FRAME,
+    RESCUE_SEARCH,
+    RESCUE_SEARCH_TURNING,
+    RESCUE_TRACKING,
+    RESCUE_WAIT_TARGET_ADJUST,
+    RESCUE_BLUE_ESCAPE_FORWARD,
+    RESCUE_BLUE_ESCAPE_FIRST_TURN,
+    RESCUE_BLUE_ESCAPE_FIRST_BACKWARD,
+    RESCUE_BLUE_ESCAPE_RETURN_TURN,
+    RESCUE_BLUE_ESCAPE_FINAL_BACKWARD,
+    RESCUE_WAIT_CAPTURE_FRAME_OPEN,
+    RESCUE_WAIT_CAPTURE_DISTANCE,
+    RESCUE_WAIT_CAPTURE_FORWARD,
+    RESCUE_WAIT_FRAME_CLOSE,
+    RESCUE_WAIT_CAMERA_LOWER,
+    RESCUE_WAIT_CAMERA_INSPECTION,
+    RESCUE_WAIT_CONFIRM_FRAME_OPEN,
+    RESCUE_START_FIELD_NAVIGATION,
+    RESCUE_WAIT_REJECT_FRAME_OPEN,
+    RESCUE_WAIT_REJECT_BACKWARD,
+    RESCUE_WAIT_REJECT_FRAME_RETURN,
+    RESCUE_WAIT_REJECT_BLUE_FORWARD,
+    RESCUE_WAIT_REJECT_BLUE_LEFT_TURN,
+    RESCUE_WAIT_FINAL_HEADING,
+    RESCUE_FIELD_NAVIGATION,      /* 放置区导航：朝放置区地点 1 直行。 */
+    RESCUE_FIELD_ALIGN_POSTURE,   /* 放置区摆正姿态：航向修正到 -90°。 */
+    RESCUE_FIELD_APPROACH,        /* 视觉伺服接近物料区，机械框保持闭合。 */
+    RESCUE_FIELD_DROP_FRAME_OPEN, /* 到位停车、开框并等待舵机到位。 */
+    RESCUE_FIELD_PUSH_FORWARD,    /* 开框后前进固定距离，把物资推进去。 */
+    RESCUE_FIELD_BACK_OFF,        /* 后退固定距离，离开投放点。 */
+    RESCUE_FIELD_RETREAT,         /* 闭框后倒车撤退，并切回物资识别。 */
+    RESCUE_WAIT_RESTART_HEADING,
+    RESCUE_STOPPED,
+    RESCUE_ERROR
 } MEMU_RescueState;
 
 #define MEMU_GREEN_TARGET_TYPE             (1U)
@@ -175,7 +175,7 @@ typedef enum {
 
 volatile uint8_t START_FLAG = 0U;
 
-static MEMU_RescueState g_rescue_state = MEMU_RESCUE_STOPPED;
+static MEMU_RescueState g_rescue_state = RESCUE_STOPPED;
 static CAM_Target g_rescue_target;
 static uint32_t g_rescue_last_frame_sequence;
 static uint32_t g_rescue_servo_start_tick;
@@ -238,7 +238,7 @@ static uint8_t MEMU_IsAllowedTargetGroup(uint8_t total_count,
 static void MEMU_RescueFail(void)
 {
     Drive_Stop();
-    g_rescue_state = MEMU_RESCUE_ERROR;
+    g_rescue_state = RESCUE_ERROR;
 }
 
 static HAL_StatusTypeDef MEMU_TurnRelative(float delta_heading_deg)
@@ -564,7 +564,7 @@ static HAL_StatusTypeDef MEMU_BeginDistanceSampling(const CAM_Target *target)
     g_capture_sample_type = target->type;
     g_capture_sample_x = target->x;
     g_capture_sample_y = target->y;
-    g_rescue_state = MEMU_RESCUE_WAIT_CAPTURE_DISTANCE;
+    g_rescue_state = RESCUE_WAIT_CAPTURE_DISTANCE;
     return HAL_OK;
 }
 
@@ -588,7 +588,7 @@ static HAL_StatusTypeDef MEMU_StartCapture(float forward_mm)
         return HAL_ERROR;
     }
     g_rescue_servo_start_tick = HAL_GetTick();
-    g_rescue_state = MEMU_RESCUE_WAIT_CAPTURE_FRAME_OPEN;
+    g_rescue_state = RESCUE_WAIT_CAPTURE_FRAME_OPEN;
     return HAL_OK;
 }
 
@@ -627,7 +627,7 @@ static HAL_StatusTypeDef MEMU_AdjustToGreenTarget(const CAM_Target *target,
         return MEMU_BeginDistanceSampling(target);
     }
 
-    if (status == HAL_OK) g_rescue_state = MEMU_RESCUE_WAIT_TARGET_ADJUST;
+    if (status == HAL_OK) g_rescue_state = RESCUE_WAIT_TARGET_ADJUST;
     return status;
 }
 
@@ -767,7 +767,7 @@ static HAL_StatusTypeDef MEMU_AdjustSecondaryTargetGroup(
         }
     }
 
-    if (status == HAL_OK) g_rescue_state = MEMU_RESCUE_WAIT_TARGET_ADJUST;
+    if (status == HAL_OK) g_rescue_state = RESCUE_WAIT_TARGET_ADJUST;
     return status;
 }
 
@@ -797,7 +797,7 @@ HAL_StatusTypeDef MEMU_Init(void)
     CAM_SetReceiveMode(CAM_RECEIVE_TARGET_LIST);
     g_rescue_last_frame_sequence = CAM_FrameSequence;
     g_rescue_servo_start_tick = 0U;
-    g_rescue_state = MEMU_RESCUE_WAIT_START_CENTER;
+    g_rescue_state = RESCUE_WAIT_START_CENTER;
     return HAL_OK;
 }
 
@@ -1049,32 +1049,32 @@ void MEMU_Run(void)
     }
 
     switch (g_rescue_state) {
-        case MEMU_RESCUE_WAIT_START_CENTER:
+        case RESCUE_WAIT_START_CENTER:
             if (Drive_GetState() == DRIVE_STATE_ERROR) {
                 MEMU_RescueFail();
             } else if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
                 /* 行驶到中心前保持初始化的 5°，到达后使用配置的张开角度。 */
                 if (Servo_SetAngle(2U, MEMU_START_CENTER_FRAME_DEG) == HAL_OK) {
                     g_rescue_servo_start_tick = now;
-                    g_rescue_state = MEMU_RESCUE_WAIT_START_FRAME;
+                    g_rescue_state = RESCUE_WAIT_START_FRAME;
                 } else {
                     MEMU_RescueFail();
                 }
             }
             break;
 
-        case MEMU_RESCUE_WAIT_START_FRAME:
+        case RESCUE_WAIT_START_FRAME:
             /* 非阻塞等待机械框动作完成，之后才开始搜索目标。 */
             if (Drive_GetState() == DRIVE_STATE_ERROR) {
                 MEMU_RescueFail();
             } else if ((uint32_t)(now - g_rescue_servo_start_tick) >=
                        MEMU_SERVO_SETTLE_MS) {
-                g_rescue_state = MEMU_RESCUE_SEARCH;
+                g_rescue_state = RESCUE_SEARCH;
             }
             break;
 
-        case MEMU_RESCUE_SEARCH:
-        case MEMU_RESCUE_TRACKING:
+        case RESCUE_SEARCH:
+        case RESCUE_TRACKING:
             if (Drive_GetState() == DRIVE_STATE_ERROR) {
                 MEMU_RescueFail();
                 break;
@@ -1092,7 +1092,7 @@ void MEMU_Run(void)
                     g_blue_escape_return_turn_deg = -MEMU_BLUE_ESCAPE_TURN_DEG;
                 }
                 if (Go_Line_mm(MEMU_BLUE_ESCAPE_MOVE_MM) == HAL_OK) {
-                    g_rescue_state = MEMU_RESCUE_BLUE_ESCAPE_FORWARD;
+                    g_rescue_state = RESCUE_BLUE_ESCAPE_FORWARD;
                 } else {
                     MEMU_RescueFail();
                 }
@@ -1110,7 +1110,7 @@ void MEMU_Run(void)
                     g_secondary_lock_type = MEMU_SECONDARY_LOCK_NONE;
                 }
                 if (MEMU_TurnRelative(MEMU_SEARCH_TURN_STEP_DEG) == HAL_OK) {
-                    g_rescue_state = MEMU_RESCUE_SEARCH_TURNING;
+                    g_rescue_state = RESCUE_SEARCH_TURNING;
                 } else {
                     MEMU_RescueFail();
                 }
@@ -1124,7 +1124,7 @@ void MEMU_Run(void)
                     MEMU_RescueFail();
                 }
             } else {
-                g_rescue_state = MEMU_RESCUE_TRACKING;
+                g_rescue_state = RESCUE_TRACKING;
                 if (MEMU_AdjustToGreenTarget(&g_rescue_target,
                                               camera_target_count,
                                               green_target_count,
@@ -1137,7 +1137,7 @@ void MEMU_Run(void)
             }
             break;
 
-        case MEMU_RESCUE_SEARCH_TURNING:
+        case RESCUE_SEARCH_TURNING:
             if (Drive_GetState() == DRIVE_STATE_ERROR) {
                 MEMU_RescueFail();
             } else if ((new_frame != 0U) &&
@@ -1148,82 +1148,82 @@ void MEMU_Run(void)
                          (search_target_available != 0U)))) {
                 Drive_Stop();
                 g_rescue_last_frame_sequence = CAM_FrameSequence;
-                g_rescue_state = MEMU_RESCUE_TRACKING;
+                g_rescue_state = RESCUE_TRACKING;
             } else if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
                 g_rescue_last_frame_sequence = CAM_FrameSequence;
-                g_rescue_state = MEMU_RESCUE_SEARCH;
+                g_rescue_state = RESCUE_SEARCH;
             }
             break;
 
-        case MEMU_RESCUE_WAIT_TARGET_ADJUST:
+        case RESCUE_WAIT_TARGET_ADJUST:
             if (Drive_GetState() == DRIVE_STATE_ERROR) {
                 MEMU_RescueFail();
             } else if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
                 /* 每次转动或小步移动结束后，必须用停稳后的新帧重新判断。 */
                 g_rescue_last_frame_sequence = CAM_FrameSequence;
-                g_rescue_state = MEMU_RESCUE_TRACKING;
+                g_rescue_state = RESCUE_TRACKING;
             }
             break;
 
-        case MEMU_RESCUE_BLUE_ESCAPE_FORWARD:
+        case RESCUE_BLUE_ESCAPE_FORWARD:
             if (Drive_GetState() == DRIVE_STATE_ERROR) {
                 MEMU_RescueFail();
             } else if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
                 if (MEMU_TurnRelative(g_blue_escape_first_turn_deg) == HAL_OK) {
-                    g_rescue_state = MEMU_RESCUE_BLUE_ESCAPE_FIRST_TURN;
+                    g_rescue_state = RESCUE_BLUE_ESCAPE_FIRST_TURN;
                 } else {
                     MEMU_RescueFail();
                 }
             }
             break;
 
-        case MEMU_RESCUE_BLUE_ESCAPE_FIRST_TURN:
+        case RESCUE_BLUE_ESCAPE_FIRST_TURN:
             if (Drive_GetState() == DRIVE_STATE_ERROR) {
                 MEMU_RescueFail();
             } else if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
                 if (MEMU_MoveBackward(MEMU_BLUE_ESCAPE_MOVE_MM) == HAL_OK) {
-                    g_rescue_state = MEMU_RESCUE_BLUE_ESCAPE_FIRST_BACKWARD;
+                    g_rescue_state = RESCUE_BLUE_ESCAPE_FIRST_BACKWARD;
                 } else {
                     MEMU_RescueFail();
                 }
             }
             break;
 
-        case MEMU_RESCUE_BLUE_ESCAPE_FIRST_BACKWARD:
+        case RESCUE_BLUE_ESCAPE_FIRST_BACKWARD:
             if (Drive_GetState() == DRIVE_STATE_ERROR) {
                 MEMU_RescueFail();
             } else if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
                 if (MEMU_TurnRelative(g_blue_escape_return_turn_deg) == HAL_OK) {
-                    g_rescue_state = MEMU_RESCUE_BLUE_ESCAPE_RETURN_TURN;
+                    g_rescue_state = RESCUE_BLUE_ESCAPE_RETURN_TURN;
                 } else {
                     MEMU_RescueFail();
                 }
             }
             break;
 
-        case MEMU_RESCUE_BLUE_ESCAPE_RETURN_TURN:
+        case RESCUE_BLUE_ESCAPE_RETURN_TURN:
             if (Drive_GetState() == DRIVE_STATE_ERROR) {
                 MEMU_RescueFail();
             } else if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
                 if (MEMU_MoveBackward(MEMU_BLUE_ESCAPE_MOVE_MM) == HAL_OK) {
-                    g_rescue_state = MEMU_RESCUE_BLUE_ESCAPE_FINAL_BACKWARD;
+                    g_rescue_state = RESCUE_BLUE_ESCAPE_FINAL_BACKWARD;
                 } else {
                     MEMU_RescueFail();
                 }
             }
             break;
 
-        case MEMU_RESCUE_BLUE_ESCAPE_FINAL_BACKWARD:
+        case RESCUE_BLUE_ESCAPE_FINAL_BACKWARD:
             if (Drive_GetState() == DRIVE_STATE_ERROR) {
                 MEMU_RescueFail();
             } else if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
                 /* 避让结束后丢弃旧画面，回到第二轮目标搜索。 */
                 g_rescue_last_frame_sequence = CAM_FrameSequence;
-                g_rescue_state = MEMU_RESCUE_SEARCH;
+                g_rescue_state = RESCUE_SEARCH;
             }
             break;
 
-        case MEMU_RESCUE_WAIT_CAPTURE_DISTANCE:
+        case RESCUE_WAIT_CAPTURE_DISTANCE:
             /*
              * 停车连续采样同一目标的测距：攒够 MEMU_CAPTURE_DISTANCE_SAMPLES
              * 帧，或到达帧数上限后，用去掉极值的平均值作为框取前进量。
@@ -1277,33 +1277,33 @@ void MEMU_Run(void)
             }
             break;
 
-        case MEMU_RESCUE_WAIT_CAPTURE_FRAME_OPEN:
+        case RESCUE_WAIT_CAPTURE_FRAME_OPEN:
             /* 机械框张开(0°)后等伺服稳定，再按测距前进框住物体。 */
             if ((uint32_t)(now - g_rescue_servo_start_tick) >=
                 MEMU_SERVO_SETTLE_MS) {
                 if (Go_Line_mm(g_capture_forward_mm) == HAL_OK) {
-                    g_rescue_state = MEMU_RESCUE_WAIT_CAPTURE_FORWARD;
+                    g_rescue_state = RESCUE_WAIT_CAPTURE_FORWARD;
                 } else {
                     MEMU_RescueFail();
                 }
             }
             break;
 
-        case MEMU_RESCUE_WAIT_CAPTURE_FORWARD:
+        case RESCUE_WAIT_CAPTURE_FORWARD:
             if (Drive_GetState() == DRIVE_STATE_ERROR) {
                 MEMU_RescueFail();
             } else if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
                 if (Servo_SetAngle(2U,
                                    MEMU_CAPTURE_FRAME_CLOSE_DEG) == HAL_OK) {
                     g_rescue_servo_start_tick = now;
-                    g_rescue_state = MEMU_RESCUE_WAIT_FRAME_CLOSE;
+                    g_rescue_state = RESCUE_WAIT_FRAME_CLOSE;
                 } else {
                     MEMU_RescueFail();
                 }
             }
             break;
 
-        case MEMU_RESCUE_WAIT_FRAME_CLOSE:
+        case RESCUE_WAIT_FRAME_CLOSE:
             if ((uint32_t)(now - g_rescue_servo_start_tick) >=
                 MEMU_SERVO_SETTLE_MS) {
                 /* 框取动作完成，摄像头下降复检期间及之后始终停车。 */
@@ -1311,14 +1311,14 @@ void MEMU_Run(void)
                 if (Servo_SetAngle(MEMU_CAMERA_Y_SERVO_INDEX,
                                    MEMU_CAMERA_Y_INSPECTION_DEG) == HAL_OK) {
                     g_rescue_servo_start_tick = now;
-                    g_rescue_state = MEMU_RESCUE_WAIT_CAMERA_LOWER;
+                    g_rescue_state = RESCUE_WAIT_CAMERA_LOWER;
                 } else {
                     MEMU_RescueFail();
                 }
             }
             break;
 
-        case MEMU_RESCUE_WAIT_CAMERA_LOWER:
+        case RESCUE_WAIT_CAMERA_LOWER:
             if ((uint32_t)(now - g_rescue_servo_start_tick) >=
                 MEMU_SERVO_SETTLE_MS) {
                 /* 丢弃镜头下降期间的画面，复检只使用 40° 停稳后的新帧。 */
@@ -1328,11 +1328,11 @@ void MEMU_Run(void)
                 g_inspection_success_count = 0U;
                 g_inspection_orange_success_count = 0U;
                 g_reject_blue_behind = 0U;
-                g_rescue_state = MEMU_RESCUE_WAIT_CAMERA_INSPECTION;
+                g_rescue_state = RESCUE_WAIT_CAMERA_INSPECTION;
             }
             break;
 
-        case MEMU_RESCUE_WAIT_CAMERA_INSPECTION:
+        case RESCUE_WAIT_CAMERA_INSPECTION:
             if (new_frame != 0U) {
                 g_inspection_frame_count++;
                 if ((inspection_blue_found != 0U) &&
@@ -1378,14 +1378,14 @@ void MEMU_Run(void)
                         (uint16_t)g_inspection_orange_success_count * 2U >
                         (uint16_t)g_inspection_success_count);
                     /* 复检成功：机械框保持夹紧，直接切到场地模式（发 CHANGDI）。 */
-                    g_rescue_state = MEMU_RESCUE_START_FIELD_NAVIGATION;
+                    g_rescue_state = RESCUE_START_FIELD_NAVIGATION;
                 } else if ((g_inspection_frame_count >=
                             MEMU_INSPECTION_MAX_FRAMES) &&
                            (Servo_SetAngle(2U,
                                            MEMU_CONFIRM_FRAME_OPEN_DEG) == HAL_OK)) {
                     /* 复检失败：张开机械框后后退 200mm，再回到寻找目标姿态。 */
                     g_rescue_servo_start_tick = now;
-                    g_rescue_state = MEMU_RESCUE_WAIT_REJECT_FRAME_OPEN;
+                    g_rescue_state = RESCUE_WAIT_REJECT_FRAME_OPEN;
                 } else if (g_inspection_frame_count >=
                            MEMU_INSPECTION_MAX_FRAMES) {
                     MEMU_RescueFail();
@@ -1393,18 +1393,18 @@ void MEMU_Run(void)
             }
             break;
 
-        case MEMU_RESCUE_WAIT_CONFIRM_FRAME_OPEN:
+        case RESCUE_WAIT_CONFIRM_FRAME_OPEN:
             if ((uint32_t)(now - g_rescue_servo_start_tick) >=
                 MEMU_CONFIRM_FRAME_OPEN_HOLD_MS) {
                 if (Servo_SetAngle(2U, MEMU_CAPTURE_FRAME_CLOSE_DEG) == HAL_OK) {
-                    g_rescue_state = MEMU_RESCUE_START_FIELD_NAVIGATION;
+                    g_rescue_state = RESCUE_START_FIELD_NAVIGATION;
                 } else {
                     MEMU_RescueFail();
                 }
             }
             break;
 
-        case MEMU_RESCUE_START_FIELD_NAVIGATION:
+        case RESCUE_START_FIELD_NAVIGATION:
             /* 机械框保持夹紧，发 CHANGDI 切换场地识别，随后立即进入放置区导航。 */
             if (CAM_SendCommand(MEMU_CAPTURED_COMMAND) == HAL_OK) {
                 /* 场地模式改用 (t,x,y,line) 单目标帧，由 CAM_GetColorTarget() 解析。 */
@@ -1414,7 +1414,7 @@ void MEMU_Run(void)
                 Drive_SetForwardSpeed(MEMU_FIELD_CRUISE_RPM);
                 if (Servo_SetAngle(MEMU_CAMERA_Y_SERVO_INDEX,
                                    MEMU_CAMERA_Y_FIELD_DEG) == HAL_OK) {
-                    g_rescue_state = MEMU_RESCUE_FIELD_NAVIGATION;
+                    g_rescue_state = RESCUE_FIELD_NAVIGATION;
                 } else {
                     MEMU_RescueFail();
                 }
@@ -1423,7 +1423,7 @@ void MEMU_Run(void)
             }
             break;
 
-        case MEMU_RESCUE_FIELD_NAVIGATION:
+        case RESCUE_FIELD_NAVIGATION:
             /*
              * 放置区导航：用当前场地坐标与放置区地点 1 的连线方位角作为航向，
              * 直接下发 Drive_GoTo_Angle 前往该点，到达后本状态结束。
@@ -1461,11 +1461,11 @@ void MEMU_Run(void)
                  * 下一个状态用它作为“还没下发转向”的首拍标志。
                  */
                 Drive_Stop();
-                g_rescue_state = MEMU_RESCUE_FIELD_ALIGN_POSTURE;
+                g_rescue_state = RESCUE_FIELD_ALIGN_POSTURE;
             }
             break;
 
-        case MEMU_RESCUE_FIELD_ALIGN_POSTURE:
+        case RESCUE_FIELD_ALIGN_POSTURE:
             /* 放置区摆正姿态：只做一件事，用航向 PID 把车头修正到 -90°。 */
             if (Drive_GetState() == DRIVE_STATE_ERROR) {
                 MEMU_RescueFail();
@@ -1480,22 +1480,22 @@ void MEMU_Run(void)
             if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
                 /* 后续投放流程尚未定义，先停车停在这里。 */
                 Drive_Stop();
-                g_rescue_state = MEMU_RESCUE_STOPPED;
+                g_rescue_state = RESCUE_STOPPED;
             }
             break;
 
-        case MEMU_RESCUE_WAIT_REJECT_FRAME_OPEN:
+        case RESCUE_WAIT_REJECT_FRAME_OPEN:
             if ((uint32_t)(now - g_rescue_servo_start_tick) >=
                 MEMU_SERVO_SETTLE_MS) {
                 if (MEMU_MoveBackward(MEMU_REJECT_BACKWARD_MM) == HAL_OK) {
-                    g_rescue_state = MEMU_RESCUE_WAIT_REJECT_BACKWARD;
+                    g_rescue_state = RESCUE_WAIT_REJECT_BACKWARD;
                 } else {
                     MEMU_RescueFail();
                 }
             }
             break;
 
-        case MEMU_RESCUE_WAIT_REJECT_BACKWARD:
+        case RESCUE_WAIT_REJECT_BACKWARD:
             if (Drive_GetState() == DRIVE_STATE_ERROR) {
                 MEMU_RescueFail();
             } else if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
@@ -1507,65 +1507,65 @@ void MEMU_Run(void)
                     (Servo_SetAngle(MEMU_CAMERA_Y_SERVO_INDEX,
                                     MEMU_CAMERA_Y_SEARCH_DEG) == HAL_OK)) {
                     g_rescue_servo_start_tick = now;
-                    g_rescue_state = MEMU_RESCUE_WAIT_REJECT_FRAME_RETURN;
+                    g_rescue_state = RESCUE_WAIT_REJECT_FRAME_RETURN;
                 } else {
                     MEMU_RescueFail();
                 }
             }
             break;
 
-        case MEMU_RESCUE_WAIT_REJECT_FRAME_RETURN:
+        case RESCUE_WAIT_REJECT_FRAME_RETURN:
             if ((uint32_t)(now - g_rescue_servo_start_tick) >=
                 MEMU_SERVO_SETTLE_MS) {
                 if (g_reject_blue_behind != 0U) {
                     /* 已后退200mm且摄像头回到70°，再前进180mm绕开蓝色。 */
                     if (Go_Line_mm(MEMU_REJECT_BLUE_FORWARD_MM) == HAL_OK) {
-                        g_rescue_state = MEMU_RESCUE_WAIT_REJECT_BLUE_FORWARD;
+                        g_rescue_state = RESCUE_WAIT_REJECT_BLUE_FORWARD;
                     } else {
                         MEMU_RescueFail();
                     }
                 } else {
                     /* 普通复检失败只需等待一帧新数据重新搜索。 */
                     g_rescue_last_frame_sequence = CAM_FrameSequence;
-                    g_rescue_state = MEMU_RESCUE_SEARCH;
+                    g_rescue_state = RESCUE_SEARCH;
                 }
             }
             break;
 
-        case MEMU_RESCUE_WAIT_REJECT_BLUE_FORWARD:
+        case RESCUE_WAIT_REJECT_BLUE_FORWARD:
             if (Drive_GetState() == DRIVE_STATE_ERROR) {
                 MEMU_RescueFail();
             } else if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
                 if (MEMU_TurnRelative(MEMU_REJECT_BLUE_LEFT_TURN_DEG) == HAL_OK) {
-                    g_rescue_state = MEMU_RESCUE_WAIT_REJECT_BLUE_LEFT_TURN;
+                    g_rescue_state = RESCUE_WAIT_REJECT_BLUE_LEFT_TURN;
                 } else {
                     MEMU_RescueFail();
                 }
             }
             break;
 
-        case MEMU_RESCUE_WAIT_REJECT_BLUE_LEFT_TURN:
+        case RESCUE_WAIT_REJECT_BLUE_LEFT_TURN:
             if (Drive_GetState() == DRIVE_STATE_ERROR) {
                 MEMU_RescueFail();
             } else if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
                 g_reject_blue_behind = 0U;
                 g_rescue_last_frame_sequence = CAM_FrameSequence;
-                g_rescue_state = MEMU_RESCUE_SEARCH;
+                g_rescue_state = RESCUE_SEARCH;
             }
             break;
 
-        case MEMU_RESCUE_WAIT_FINAL_HEADING:
+        case RESCUE_WAIT_FINAL_HEADING:
             if (Drive_GetState() == DRIVE_STATE_ERROR) {
                 MEMU_RescueFail();
             } else if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
                 Drive_Stop();
                 g_field_approach_start_tick = now;
                 g_rescue_last_frame_sequence = CAM_FrameSequence;
-                g_rescue_state = MEMU_RESCUE_FIELD_APPROACH;
+                g_rescue_state = RESCUE_FIELD_APPROACH;
             }
             break;
 
-        case MEMU_RESCUE_FIELD_APPROACH:
+        case RESCUE_FIELD_APPROACH:
             /* 机械框保持闭合，边前进边按紫色框水平偏差做视觉纠偏。 */
             if (Drive_GetState() == DRIVE_STATE_ERROR) {
                 MEMU_RescueFail();
@@ -1589,7 +1589,7 @@ void MEMU_Run(void)
                 if (Servo_SetAngle(2U,
                                    MEMU_CONFIRM_FRAME_OPEN_DEG) == HAL_OK) {
                     g_rescue_servo_start_tick = now;
-                    g_rescue_state = MEMU_RESCUE_FIELD_DROP_FRAME_OPEN;
+                    g_rescue_state = RESCUE_FIELD_DROP_FRAME_OPEN;
                 } else {
                     MEMU_RescueFail();
                 }
@@ -1606,35 +1606,35 @@ void MEMU_Run(void)
             }
             break;
 
-        case MEMU_RESCUE_FIELD_DROP_FRAME_OPEN:
+        case RESCUE_FIELD_DROP_FRAME_OPEN:
             if ((uint32_t)(now - g_rescue_servo_start_tick) >=
                 MEMU_SERVO_SETTLE_MS) {
                 /* 机械框已张开，沿当前朝向前进 150 mm，把物资推进投放点。 */
                 field_pose = Drive_GetPose();
                 if (Go_mm(MEMU_FIELD_PUSH_FORWARD_MM,
                           field_pose.heading_deg) == HAL_OK) {
-                    g_rescue_state = MEMU_RESCUE_FIELD_PUSH_FORWARD;
+                    g_rescue_state = RESCUE_FIELD_PUSH_FORWARD;
                 } else {
                     MEMU_RescueFail();
                 }
             }
             break;
 
-        case MEMU_RESCUE_FIELD_PUSH_FORWARD:
+        case RESCUE_FIELD_PUSH_FORWARD:
             if (Drive_GetState() == DRIVE_STATE_ERROR) {
                 MEMU_RescueFail();
             } else if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
                 /* 第一轮投放完成，之后按后续轮次的规则搜索物资。 */
                 START_FLAG = 1U;
                 if (MEMU_MoveBackward(MEMU_FIELD_BACK_OFF_MM) == HAL_OK) {
-                    g_rescue_state = MEMU_RESCUE_FIELD_BACK_OFF;
+                    g_rescue_state = RESCUE_FIELD_BACK_OFF;
                 } else {
                     MEMU_RescueFail();
                 }
             }
             break;
 
-        case MEMU_RESCUE_FIELD_BACK_OFF:
+        case RESCUE_FIELD_BACK_OFF:
             if (Drive_GetState() == DRIVE_STATE_ERROR) {
                 MEMU_RescueFail();
             } else if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
@@ -1643,14 +1643,14 @@ void MEMU_Run(void)
                                    MEMU_CAPTURE_FRAME_CLOSE_DEG) != HAL_OK) {
                     MEMU_RescueFail();
                 } else if (MEMU_MoveBackward(MEMU_FIELD_RETREAT_MM) == HAL_OK) {
-                    g_rescue_state = MEMU_RESCUE_FIELD_RETREAT;
+                    g_rescue_state = RESCUE_FIELD_RETREAT;
                 } else {
                     MEMU_RescueFail();
                 }
             }
             break;
 
-        case MEMU_RESCUE_FIELD_RETREAT:
+        case RESCUE_FIELD_RETREAT:
             if (Drive_GetState() == DRIVE_STATE_ERROR) {
                 MEMU_RescueFail();
             } else if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
@@ -1675,26 +1675,26 @@ void MEMU_Run(void)
                 }
                 if (Go_mm(0.0f,
                           MEMU_SECONDARY_RESTART_HEADING_DEG) == HAL_OK) {
-                    g_rescue_state = MEMU_RESCUE_WAIT_RESTART_HEADING;
+                    g_rescue_state = RESCUE_WAIT_RESTART_HEADING;
                 } else {
                     MEMU_RescueFail();
                 }
             }
             break;
 
-        case MEMU_RESCUE_WAIT_RESTART_HEADING:
+        case RESCUE_WAIT_RESTART_HEADING:
             if (Drive_GetState() == DRIVE_STATE_ERROR) {
                 MEMU_RescueFail();
             } else if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
                 g_rescue_last_frame_sequence = CAM_FrameSequence;
-                g_rescue_state = MEMU_RESCUE_SEARCH;
+                g_rescue_state = RESCUE_SEARCH;
             }
             break;
 
-        case MEMU_RESCUE_STOPPED:
+        case RESCUE_STOPPED:
             break;
 
-        case MEMU_RESCUE_ERROR:
+        case RESCUE_ERROR:
         default:
             break;
     }

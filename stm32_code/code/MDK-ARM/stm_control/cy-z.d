@@ -1,5 +1,5 @@
-stm_control/cy-z.o: ..\APP\CY-Z.c ..\APP\CY-Z.h ..\Core\Inc\main.h \
-  ..\Drivers\STM32F4xx_HAL_Driver\Inc\stm32f4xx_hal.h \
+stm_control/cy-z.o: ..\Hardware\CY-Z.c ..\Hardware\CY-Z.h \
+  ..\Core\Inc\main.h ..\Drivers\STM32F4xx_HAL_Driver\Inc\stm32f4xx_hal.h \
   ..\Core\Inc\stm32f4xx_hal_conf.h \
   ..\Drivers\STM32F4xx_HAL_Driver\Inc\stm32f4xx_hal_rcc.h \
   ..\Drivers\STM32F4xx_HAL_Driver\Inc\stm32f4xx_hal_def.h \
@@ -23,4 +23,5 @@ stm_control/cy-z.o: ..\APP\CY-Z.c ..\APP\CY-Z.h ..\Core\Inc\main.h \
   ..\Drivers\STM32F4xx_HAL_Driver\Inc\stm32f4xx_hal_tim.h \
   ..\Drivers\STM32F4xx_HAL_Driver\Inc\stm32f4xx_hal_tim_ex.h \
   ..\Drivers\STM32F4xx_HAL_Driver\Inc\stm32f4xx_hal_uart.h \
-  ..\Core\Inc\usart.h ..\APP\CY-Z_driver.h ..\APP\CY-Z_protocol.h
+  ..\Core\Inc\usart.h ..\Hardware\CY-Z_driver.h \
+  ..\Hardware\CY-Z_protocol.h

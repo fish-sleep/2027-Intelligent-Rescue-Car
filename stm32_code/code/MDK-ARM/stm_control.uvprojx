@@ -340,7 +340,7 @@
               <MiscControls></MiscControls>
               <Define>USE_HAL_DRIVER,STM32F407xx</Define>
               <Undefine></Undefine>
-              <IncludePath>../Core/Inc;../Drivers/STM32F4xx_HAL_Driver/Inc;../Drivers/STM32F4xx_HAL_Driver/Inc/Legacy;../Drivers/CMSIS/Device/ST/STM32F4xx/Include;../Drivers/CMSIS/Include;../APP</IncludePath>
+              <IncludePath>../Core/Inc;../Drivers/STM32F4xx_HAL_Driver/Inc;../Drivers/STM32F4xx_HAL_Driver/Inc/Legacy;../Drivers/CMSIS/Device/ST/STM32F4xx/Include;../Drivers/CMSIS/Include;../Function;../Hardware</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -392,47 +392,52 @@
           </Files>
         </Group>
         <Group>
-          <GroupName>APP</GroupName>
+          <GroupName>Function</GroupName>
+          <Files>
+            <File>
+              <FileName>Menu.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Function\Menu.c</FilePath>
+            </File>
+            <File>
+              <FileName>Car_drive.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Function\Car_drive.c</FilePath>
+            </File>
+          </Files>
+        </Group>
+        <Group>
+          <GroupName>Hardware</GroupName>
           <Files>
             <File>
               <FileName>CAM.c</FileName>
               <FileType>1</FileType>
-              <FilePath>..\APP\CAM.c</FilePath>
+              <FilePath>..\Hardware\CAM.c</FilePath>
             </File>
             <File>
-              <FileName>CY-Z.c</FileName>
+              <FileName>LK_IMU.c</FileName>
               <FileType>1</FileType>
-              <FilePath>..\APP\CY-Z.c</FilePath>
+              <FilePath>..\Hardware\LK_IMU.c</FilePath>
             </File>
             <File>
-              <FileName>CY-Z_driver.c</FileName>
+              <FileName>LK_IMU_Driver.c</FileName>
               <FileType>1</FileType>
-              <FilePath>..\APP\CY-Z_driver.c</FilePath>
+              <FilePath>..\Hardware\LK_IMU_Driver.c</FilePath>
             </File>
             <File>
-              <FileName>CY-Z_protocol.c</FileName>
+              <FileName>LK_IMU_Parse.c</FileName>
               <FileType>1</FileType>
-              <FilePath>..\APP\CY-Z_protocol.c</FilePath>
+              <FilePath>..\Hardware\LK_IMU_Parse.c</FilePath>
             </File>
             <File>
               <FileName>Emm_V5.c</FileName>
               <FileType>1</FileType>
-              <FilePath>..\APP\Emm_V5.c</FilePath>
-            </File>
-            <File>
-              <FileName>drive.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>..\APP\drive.c</FilePath>
+              <FilePath>..\Hardware\Emm_V5.c</FilePath>
             </File>
             <File>
               <FileName>servo.c</FileName>
               <FileType>1</FileType>
-              <FilePath>..\APP\servo.c</FilePath>
-            </File>
-            <File>
-              <FileName>memu.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>..\APP\memu.c</FilePath>
+              <FilePath>..\Hardware\servo.c</FilePath>
             </File>
           </Files>
         </Group>

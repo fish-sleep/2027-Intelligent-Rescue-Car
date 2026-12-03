@@ -1,7 +1,7 @@
-#ifndef CYZ_H
-#define CYZ_H
+#ifndef LK_IMU_DRIVER_H
+#define LK_IMU_DRIVER_H
 
-#include "CY-Z_protocol.h"
+#include "LK_IMU_Parse.h"
 #include "main.h"
 
 #ifdef __cplusplus

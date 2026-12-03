@@ -24,6 +24,6 @@ stm_control/main.o: ..\Core\Src\main.c ..\Core\Inc\main.h \
   ..\Drivers\STM32F4xx_HAL_Driver\Inc\stm32f4xx_hal_tim_ex.h \
   ..\Drivers\STM32F4xx_HAL_Driver\Inc\stm32f4xx_hal_uart.h \
   ..\Core\Inc\dma.h ..\Core\Inc\tim.h ..\Core\Inc\usart.h \
-  ..\Core\Inc\gpio.h ..\APP\CY-Z.h ..\APP\CY-Z_driver.h \
-  ..\APP\CY-Z_protocol.h ..\APP\Emm_V5.h ..\APP\servo.h ..\APP\drive.h \
-  ..\APP\CAM.h ..\APP\memu.h
+  ..\Core\Inc\gpio.h ..\Hardware\LK_IMU.h ..\Hardware\LK_IMU_Driver.h \
+  ..\Hardware\LK_IMU_Parse.h ..\Hardware\Emm_V5.h ..\Hardware\servo.h \
+  ..\Function\Car_drive.h ..\Hardware\CAM.h ..\Function\Menu.h

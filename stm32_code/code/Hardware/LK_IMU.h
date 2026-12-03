@@ -1,9 +1,9 @@
-#ifndef CY_Z_H
-#define CY_Z_H
+#ifndef LK_IMU_H
+#define LK_IMU_H
 
 #include "main.h"
 #include "usart.h"
-#include "CY-Z_driver.h"
+#include "LK_IMU_Driver.h"
 #include "stdio.h"
 
 #ifdef __cplusplus

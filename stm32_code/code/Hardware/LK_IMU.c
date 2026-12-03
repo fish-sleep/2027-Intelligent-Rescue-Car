@@ -50,7 +50,7 @@
  *    gyro_dps  是 Z 轴角速度，单位为度每秒。
  */
 
-#include "CY-Z.h"
+#include "LK_IMU.h"
 
 #include <string.h>
 

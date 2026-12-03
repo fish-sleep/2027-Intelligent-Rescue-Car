@@ -1,5 +1,5 @@
-#ifndef CYZ_PROTOCOL_H
-#define CYZ_PROTOCOL_H
+#ifndef LK_IMU_PARSE_H
+#define LK_IMU_PARSE_H
 
 #include <stdint.h>
 

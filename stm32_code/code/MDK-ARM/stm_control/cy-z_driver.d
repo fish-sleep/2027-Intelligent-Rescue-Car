@@ -1,6 +1,6 @@
-stm_control/cy-z_driver.o: ..\APP\CY-Z_driver.c ..\APP\CY-Z_driver.h \
-  ..\APP\CY-Z_protocol.h ..\Core\Inc\main.h \
-  ..\Drivers\STM32F4xx_HAL_Driver\Inc\stm32f4xx_hal.h \
+stm_control/cy-z_driver.o: ..\Hardware\CY-Z_driver.c \
+  ..\Hardware\CY-Z_driver.h ..\Hardware\CY-Z_protocol.h \
+  ..\Core\Inc\main.h ..\Drivers\STM32F4xx_HAL_Driver\Inc\stm32f4xx_hal.h \
   ..\Core\Inc\stm32f4xx_hal_conf.h \
   ..\Drivers\STM32F4xx_HAL_Driver\Inc\stm32f4xx_hal_rcc.h \
   ..\Drivers\STM32F4xx_HAL_Driver\Inc\stm32f4xx_hal_def.h \

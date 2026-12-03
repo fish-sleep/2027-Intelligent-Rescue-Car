@@ -2,9 +2,11 @@
   "version": 1,
   "formula": "distance_mm = a / bbox_height + b",
   "classes": {
-    "ordinary_supply": { "a": 28340.0923, "b": 68.8806 },   //纯测
+    "ordinary_supply": { "a": 28340.0923, "b": 68.8806 },
     "core_supply": { "a": 28340.0923, "b": 68.8806 },
     "casualty": { "a": 28340.0923, "b": 68.8806 },
-    "hazard": { "a": 28340.0923, "b": 68.8806 }
+    "hazard": { "a": 28340.0923, "b": 68.8806 },
+    "purple_zone": { "a": 28340.0923, "b": 68.8806 },
+    "black_boundary": { "a": 28340.0923, "b": 68.8806 }
   }
 }

@@ -32,6 +32,8 @@ typedef enum {
     MEMU_RESCUE_WAIT_REJECT_BLUE_FORWARD,
     MEMU_RESCUE_WAIT_REJECT_BLUE_LEFT_TURN,
     MEMU_RESCUE_WAIT_FINAL_HEADING,
+    MEMU_RESCUE_FIELD_NAVIGATION,      /* 放置区导航：朝放置区地点 1 直行。 */
+    MEMU_RESCUE_FIELD_ALIGN_POSTURE,   /* 放置区摆正姿态：航向修正到 -90°。 */
     MEMU_RESCUE_FIELD_APPROACH,        /* 视觉伺服接近物料区，机械框保持闭合。 */
     MEMU_RESCUE_FIELD_DROP_FRAME_OPEN, /* 到位停车、开框并等待舵机到位。 */
     MEMU_RESCUE_FIELD_PUSH_FORWARD,    /* 开框后前进固定距离，把物资推进去。 */
@@ -95,6 +97,11 @@ typedef enum {
 #define MEMU_CAPTURE_DISTANCE_SAMPLES      (5U)
 /* 采样的帧数上限：目标丢失时不能无限等，到上限就用已有样本。 */
 #define MEMU_CAPTURE_DISTANCE_MAX_FRAMES   (30U)
+/*
+ * 平均测距后扣掉的余量：机械框本身有厚度，停在测得距离再往前 50mm
+ * 开框就已经能把物料套进框内，避免直接顶到物料。
+ */
+#define MEMU_CAPTURE_DISTANCE_OFFSET_MM    (50.0f)
 #define MEMU_BLUE_ESCAPE_MOVE_MM           (200.0f)
 #define MEMU_BLUE_ESCAPE_TURN_DEG          (50.0f)
 #define MEMU_BLUE_ESCAPE_X_MIDDLE          (330)
@@ -105,7 +112,8 @@ typedef enum {
 #define MEMU_CAMERA_Y_SERVO_INDEX          (1U)
 #define MEMU_CAMERA_Y_SEARCH_DEG            (60.0f)
 #define MEMU_CAMERA_Y_INSPECTION_DEG       (40.0f)
-#define MEMU_CAMERA_Y_FIELD_DEG            (50.0f)
+/* 场地模式俯仰：暂与搜索角度保持一致，宏保留以便单独调整。 */
+#define MEMU_CAMERA_Y_FIELD_DEG            (60.0f)
 #define MEMU_CONFIRM_FRAME_OPEN_DEG         (0.0f)
 #define MEMU_CONFIRM_FRAME_OPEN_HOLD_MS     (200U)
 #define MEMU_REJECT_FRAME_RETURN_DEG        (15.0f)
@@ -116,6 +124,12 @@ typedef enum {
 #define MEMU_REJECT_BLUE_LEFT_TURN_DEG      (-50.0f)
 #define MEMU_SECONDARY_RESTART_HEADING_DEG  (90.0f)
 #define MEMU_FINAL_HEADING_DEG             (-90.0f)
+/* 放置区地点坐标(mm)：地点 1 放普通/核心物料，地点 2 放伤员救援物料。 */
+#define MEMU_FIELD_PLACE1_X_MM             (1450.0f)
+#define MEMU_FIELD_PLACE1_Y_MM             (600.0f)
+#define MEMU_FIELD_PLACE2_X_MM             (1750.0f)
+#define MEMU_FIELD_PLACE2_Y_MM             (600.0f)
+#define MEMU_DEG_PER_RAD                   (57.29577951308232f)
 /*
  * 场地模式帧格式 (t,x,y,line)：t=1 紫色投放区，t=2 黑色边界线。
  * 当前投放流程只使用 t=1 的紫色坐标，t=2 帧直接忽略。
@@ -187,6 +201,10 @@ static uint8_t g_capture_frame_lock;
 static uint8_t g_secondary_lock_type;
 static uint8_t g_inspection_frame_count;
 static uint8_t g_inspection_success_count;
+/* 成功复检帧里带橙色的帧数，用于判断框内是不是伤员救援物料。 */
+static uint8_t g_inspection_orange_success_count;
+/* 1 = 框内是伤员救援物料(去地点 2)；0 = 普通/核心物料(去地点 1)。 */
+static uint8_t g_captured_is_casualty;
 static uint8_t g_reject_blue_behind;
 static float g_blue_escape_first_turn_deg;
 static float g_blue_escape_return_turn_deg;
@@ -552,11 +570,11 @@ static HAL_StatusTypeDef MEMU_BeginDistanceSampling(const CAM_Target *target)
 
 /*
  * 开始框取：先把机械框张开(0°)，等伺服稳定后按 forward_mm 前进。
- * forward_mm 取摄像头对目标的测距；无效时退回固定值，超限时截断。
+ * forward_mm 为负表示没有有效测距，退回固定值；超过上限时截断。
  */
 static HAL_StatusTypeDef MEMU_StartCapture(float forward_mm)
 {
-    if (forward_mm <= 0.0f) {
+    if (forward_mm < 0.0f) {
         forward_mm = MEMU_CAPTURE_FINAL_FORWARD_MM;
     } else if (forward_mm > MEMU_CAPTURE_FORWARD_MAX_MM) {
         forward_mm = MEMU_CAPTURE_FORWARD_MAX_MM;
@@ -761,6 +779,8 @@ HAL_StatusTypeDef MEMU_Init(void)
     g_secondary_lock_type = MEMU_SECONDARY_LOCK_NONE;
     g_inspection_frame_count = 0U;
     g_inspection_success_count = 0U;
+    g_inspection_orange_success_count = 0U;
+    g_captured_is_casualty = 0U;
     g_reject_blue_behind = 0U;
     g_blue_escape_first_turn_deg = 0.0f;
     g_blue_escape_return_turn_deg = 0.0f;
@@ -817,6 +837,9 @@ void MEMU_Run(void)
     int32_t purple_y;
     float field_forward_rpm;
     float field_steer_rpm;
+    float field_heading_deg;
+    float field_target_x_mm;
+    float field_target_y_mm;
     int32_t frame_y_min;
     int32_t frame_y_max;
     int32_t inspection_max_non_blue_y;
@@ -1231,8 +1254,24 @@ void MEMU_Run(void)
                  (uint8_t)MEMU_CAPTURE_DISTANCE_SAMPLES) ||
                 (g_capture_distance_frames >=
                  (uint8_t)MEMU_CAPTURE_DISTANCE_MAX_FRAMES)) {
-                if (MEMU_StartCapture(
-                        (float)MEMU_AverageTrimmedDistance()) != HAL_OK) {
+                int32_t forward_mm;
+
+                /*
+                 * 先对 5 个样本去极值求平均，再扣掉固定余量作为实际前进量。
+                 * 一个有效样本都没有时用 -1 通知 StartCapture 退回固定值。
+                 */
+                forward_mm = MEMU_AverageTrimmedDistance();
+                if (forward_mm > 0) {
+                    forward_mm -= (int32_t)MEMU_CAPTURE_DISTANCE_OFFSET_MM;
+                    if (forward_mm < 0) {
+                        /* 已经比余量还近，原地开框即可。 */
+                        forward_mm = 0;
+                    }
+                } else {
+                    forward_mm = -1;
+                }
+
+                if (MEMU_StartCapture((float)forward_mm) != HAL_OK) {
                     MEMU_RescueFail();
                 }
             }
@@ -1287,6 +1326,7 @@ void MEMU_Run(void)
                 g_rescue_last_frame_sequence = CAM_FrameSequence;
                 g_inspection_frame_count = 0U;
                 g_inspection_success_count = 0U;
+                g_inspection_orange_success_count = 0U;
                 g_reject_blue_behind = 0U;
                 g_rescue_state = MEMU_RESCUE_WAIT_CAMERA_INSPECTION;
             }
@@ -1320,10 +1360,23 @@ void MEMU_Run(void)
 
                 if (inspection_success != 0U) {
                     g_inspection_success_count++;
+                    /* 成功帧里带橙色(伤员)的帧数，供最终判定类别用。 */
+                    if (inspection_orange_count != 0U) {
+                        g_inspection_orange_success_count++;
+                    }
                 }
 
                 if (g_inspection_success_count >=
                     MEMU_INSPECTION_REQUIRED_FRAMES) {
+                    /*
+                     * 按多数确定框内物资类别：
+                     * 橙色(伤员救援物料)多数 → 去放置区地点 2；
+                     * 绿色(普通)/黑色(核心)      → 去放置区地点 1。
+                     * 首轮只接受绿色，这里自然判为普通物料。
+                     */
+                    g_captured_is_casualty = (uint8_t)(
+                        (uint16_t)g_inspection_orange_success_count * 2U >
+                        (uint16_t)g_inspection_success_count);
                     /* 复检成功：机械框保持夹紧，直接切到场地模式（发 CHANGDI）。 */
                     g_rescue_state = MEMU_RESCUE_START_FIELD_NAVIGATION;
                 } else if ((g_inspection_frame_count >=
@@ -1352,22 +1405,82 @@ void MEMU_Run(void)
             break;
 
         case MEMU_RESCUE_START_FIELD_NAVIGATION:
-            /* 机械框保持夹紧，直接发 CHANGDI 切换场地识别。 */
+            /* 机械框保持夹紧，发 CHANGDI 切换场地识别，随后立即进入放置区导航。 */
             if (CAM_SendCommand(MEMU_CAPTURED_COMMAND) == HAL_OK) {
                 /* 场地模式改用 (t,x,y,line) 单目标帧，由 CAM_GetColorTarget() 解析。 */
                 CAM_SetReceiveMode(CAM_RECEIVE_COLOR_TARGET);
                 MEMU_ResetFieldVision();
                 /* 进入 CHANGDI 场地阶段后，所有直线移动固定为 80 RPM。 */
                 Drive_SetForwardSpeed(MEMU_FIELD_CRUISE_RPM);
-                if ((Servo_SetAngle(MEMU_CAMERA_Y_SERVO_INDEX,
-                                    MEMU_CAMERA_Y_FIELD_DEG) == HAL_OK) &&
-                    (Go_mm(0.0f, MEMU_FINAL_HEADING_DEG) == HAL_OK)) {
-                    g_rescue_state = MEMU_RESCUE_WAIT_FINAL_HEADING;
+                if (Servo_SetAngle(MEMU_CAMERA_Y_SERVO_INDEX,
+                                   MEMU_CAMERA_Y_FIELD_DEG) == HAL_OK) {
+                    g_rescue_state = MEMU_RESCUE_FIELD_NAVIGATION;
                 } else {
                     MEMU_RescueFail();
                 }
             } else {
                 MEMU_RescueFail();
+            }
+            break;
+
+        case MEMU_RESCUE_FIELD_NAVIGATION:
+            /*
+             * 放置区导航：用当前场地坐标与放置区地点 1 的连线方位角作为航向，
+             * 直接下发 Drive_GoTo_Angle 前往该点，到达后本状态结束。
+             */
+            if (Drive_GetState() == DRIVE_STATE_ERROR) {
+                MEMU_RescueFail();
+                break;
+            }
+            if (Drive_GetState() == DRIVE_STATE_IDLE) {
+                /*
+                 * 进入本状态后的第一拍：按框内物资类别选放置区地点，
+                 * 再用当前坐标与该地点的连线方位角作为航向下发导航。
+                 */
+                field_target_x_mm = (g_captured_is_casualty != 0U) ?
+                                    MEMU_FIELD_PLACE2_X_MM :
+                                    MEMU_FIELD_PLACE1_X_MM;
+                field_target_y_mm = (g_captured_is_casualty != 0U) ?
+                                    MEMU_FIELD_PLACE2_Y_MM :
+                                    MEMU_FIELD_PLACE1_Y_MM;
+                field_pose = Drive_GetPose();
+                field_heading_deg = atan2f(field_target_y_mm - field_pose.y_mm,
+                                           field_target_x_mm - field_pose.x_mm) *
+                                    MEMU_DEG_PER_RAD;
+                if (Drive_GoTo_Angle(field_target_x_mm,
+                                     field_target_y_mm,
+                                     field_heading_deg, 0U,
+                                     field_heading_deg) != HAL_OK) {
+                    MEMU_RescueFail();
+                }
+                break;
+            }
+            if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
+                /*
+                 * 先停车把 Drive 状态复位成 IDLE，
+                 * 下一个状态用它作为“还没下发转向”的首拍标志。
+                 */
+                Drive_Stop();
+                g_rescue_state = MEMU_RESCUE_FIELD_ALIGN_POSTURE;
+            }
+            break;
+
+        case MEMU_RESCUE_FIELD_ALIGN_POSTURE:
+            /* 放置区摆正姿态：只做一件事，用航向 PID 把车头修正到 -90°。 */
+            if (Drive_GetState() == DRIVE_STATE_ERROR) {
+                MEMU_RescueFail();
+                break;
+            }
+            if (Drive_GetState() == DRIVE_STATE_IDLE) {
+                if (Go_mm(0.0f, MEMU_FINAL_HEADING_DEG) != HAL_OK) {
+                    MEMU_RescueFail();
+                }
+                break;
+            }
+            if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
+                /* 后续投放流程尚未定义，先停车停在这里。 */
+                Drive_Stop();
+                g_rescue_state = MEMU_RESCUE_STOPPED;
             }
             break;
 

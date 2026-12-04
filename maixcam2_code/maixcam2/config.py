@@ -5,7 +5,6 @@ import os
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))  # 应用目录(部署到设备上的位置)
 TARGET_MODEL_PATH = os.path.join(APP_DIR, "models", "target_yolo11.mud")  # 目标(物资/伤员/危险品)模型
-ZONE_MODEL_PATH = os.path.join(APP_DIR, "models", "changdi_yolo11.mud")  # 投放区(场地)模型
 DISTANCE_CALIBRATION_PATH = os.path.join(APP_DIR, "distance_calibration.json")  # 距离标定文件
 
 CONFIDENCE_THRESHOLD = 0.65 # 检测置信度阈值,低于该值的候选框被丢弃
@@ -25,8 +24,7 @@ EXPECTED_LABELS = (
     "hazard",
 )
 
-# 投放区模型期望的类别顺序(对应协议中的 t=1、t=2)。
-EXPECTED_ZONE_LABELS = (
-    "purple_zone",
-    "black_boundary",
-)
+# 模式 2(投放区):不用模型,直接按 LAB 阈值找红色色块。
+# 阈值取自 MaixPy 色块识别界面的红色档:L 0-80、A 40-80、B 10-80。
+RED_LAB = (0, 80, 40, 80, 10, 80)  # 红色 LAB 阈值 (Lmin,Lmax,Amin,Amax,Bmin,Bmax)
+RED_PIXELS_MIN = 300  # 红块至少这么多像素才算数,滤掉噪点

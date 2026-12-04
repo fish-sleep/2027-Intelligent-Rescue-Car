@@ -21,7 +21,8 @@ SCORE_OUTPUT = "/model.23/Sigmoid_output_0"  # 各 anchor 类别得分输出的�
 STRIDES = (8, 16, 32)  # YOLO11 三个检测头的下采样步长
 MAX_NMS_CANDIDATES = 300  # 进入 NMS 的最大候选框数,控制计算量
 MODE_TARGET = 1  # 模式 1:目标(物资/伤员/危险品)检测
-MODE_ZONE = 2  # 模式 2:投放区(场地)检测
+MODE_ZONE = 2  # 模式 2:红色投放区检测(LAB 阈值 + find_blobs,不用模型)
+START_IN_ZONE_MODE = 1  # 开机是否直接进入模式 2(1=开机就红色识别,0=先停在模式 1)
 
 
 class Detection:
@@ -280,60 +281,45 @@ def detect_targets(detector, frame, distance_estimator):
     return encode_frame(detections, detector.input_width(), detector.input_height())
 
 
-def detect_zone(detector, frame, width, height, distance_estimator):
-    """投放区模式:取最高分区域框,估计距离,画框并生成 (t,x,y,line) 帧。"""
-    if detector is None:
-        # 场地模型尚未加载成功,发送"(0)"表示无结果
-        return encode_zone_frame(None, width, height)
-    objects = detector.detect(
-        frame,
-        conf_th=config.CONFIDENCE_THRESHOLD,
-        iou_th=config.IOU_THRESHOLD,
-    )
-    if not objects:
-        return encode_zone_frame(None, detector.input_width(), detector.input_height())
+def detect_red_zone(frame, width, height):
+    """投放区模式:用 LAB 阈值找红色色块(不用模型),生成 (t,x,y,line) 帧。
 
-    # 只取置信度最高的一个区域
-    obj = max(objects, key=lambda item: item.score)
-    line_distance = distance_estimator.estimate(obj.class_id, obj.w, obj.h)
+    阈值取 config.RED_LAB(L 0-80, A 40-80, B 10-80),
+    多块时取像素最多的那一块;line 暂固定 0(未知),下位机场地图只用 x/y。
+    """
+    blobs = frame.find_blobs(
+        [config.RED_LAB],  # 红色 LAB 阈值
+        roi=[0, 0, width, height],  # 全画面搜索
+        pixels_threshold=config.RED_PIXELS_MIN,  # 过滤小噪点
+        merge=True,  # 相邻红块合并(红色垫子可能被绿块/黑线切开)
+    )
+    if not blobs:
+        # 没找到红色:发送"(0)"表示无结果
+        return encode_zone_frame(None, width, height)
+
+    blob = max(blobs, key=lambda item: item.pixels())  # 取最大的红块
+    center_x = int(round(blob.x() + blob.w() / 2))
+    center_y = int(round(blob.y() + blob.h() / 2))
     detection = {
-        "class_id": obj.class_id,
-        "x": obj.x,
-        "y": obj.y,
-        "w": obj.w,
-        "h": obj.h,
-        "line": line_distance,
+        "class_id": 0,  # 0 -> 协议里的 t=1(紫色/红色投放区同一编号)
+        "x": blob.x(),
+        "y": blob.y(),
+        "w": blob.w(),
+        "h": blob.h(),
+        "line": 0,  # 红色区距离尚未标定,0 表示 unknown
     }
-    center_x = int(round(obj.x + obj.w / 2))
-    center_y = int(round(obj.y + obj.h / 2))
-    zone_type = obj.class_id + 1
-    # 紫色投放区用紫色框,黑色边界用黄色框
-    color = (
-        image.Color.from_rgb(180, 0, 255)
-        if zone_type == 1
-        else image.Color.from_rgb(255, 220, 0)
-    )
-    frame.draw_rect(obj.x, obj.y, obj.w, obj.h, color=color, thickness=3)
-    # 中心画白色小方块标记
-    frame.draw_rect(
-        center_x - 5,
-        center_y - 5,
-        10,
-        10,
-        color=image.Color.from_rgb(255, 255, 255),
-        thickness=2,
-    )
-    # 标注:类别名、置信度、中心坐标、标定距离(毫米)
+    # 红色框 + 中心白点 + 像素数标注
+    frame.draw_rect(blob.x(), blob.y(), blob.w(), blob.h(),
+                    color=image.Color.from_rgb(255, 0, 0), thickness=3)
+    frame.draw_rect(center_x - 5, center_y - 5, 10, 10,
+                    color=image.Color.from_rgb(255, 255, 255), thickness=2)
     frame.draw_string(
-        obj.x,
-        max(0, obj.y - 18),
-        "{} {:.0f}% ({},{}) L{}".format(
-            detector.labels[obj.class_id], obj.score * 100, center_x, center_y,
-            "{}mm".format(line_distance) if line_distance else "unknown",
-        ),
+        blob.x(),
+        max(0, blob.y() - 18),
+        "RED {}px ({},{})".format(blob.pixels(), center_x, center_y),
         color=image.Color.from_rgb(0, 0, 0),
     )
-    return encode_zone_frame(detection, detector.input_width(), detector.input_height())
+    return encode_zone_frame(detection, width, height)
 
 
 def main():
@@ -344,11 +330,18 @@ def main():
     target_distance_estimator = DistanceEstimator(
         config.DISTANCE_CALIBRATION_PATH, target_labels
     )
-    zone_detector = None  # 投放区模型延迟加载(收到 CHANGDI 命令时才创建)
-    zone_distance_estimator = None  # 投放区距离估计器
     mode = MODE_TARGET  # 默认处于目标检测模式
     command_parser = CommandParser()  # 处理串口命令拆包/粘连
     serial = initialize_uart()  # 打开 UART4
+
+
+    
+    if START_IN_ZONE_MODE:
+        # 调试用:开机直接进入模式 2(红色色块阈值),便于上板观察效果
+        mode = MODE_ZONE
+        print("BOOT IN MODE 2 RED BLOB (threshold)")
+
+
     cam = camera.Camera(
         target_detector.input_width(),
         target_detector.input_height(),
@@ -368,37 +361,19 @@ def main():
                 mode = MODE_TARGET
                 print("MODE 1 TARGET")
             elif command == "CHANGDI":
+                # 模式 2 走红色阈值,不需要加载任何模型
                 mode = MODE_ZONE
-                if zone_detector is None:
-                    # 首次进入投放区模式时才加载场地模型和距离标定
-                    try:
-                        candidate = RawYOLO11Detector(config.ZONE_MODEL_PATH)
-                        zone_labels = validate_detector(
-                            candidate,
-                            config.EXPECTED_ZONE_LABELS,
-                            target_detector,
-                        )
-                        zone_detector = candidate
-                        zone_distance_estimator = DistanceEstimator(
-                            config.DISTANCE_CALIBRATION_PATH, zone_labels
-                        )
-                        print("Zone detector labels:", zone_labels)
-                    except Exception as error:
-                        # 加载失败不退出:继续发送"(0)",下次命令时可重试
-                        print("ZONE_MODEL_UNAVAILABLE", repr(error))
-                print("MODE 2 ZONE")
+                print("MODE 2 RED BLOB")
 
         frame = cam.read()
         # 按当前模式推理,生成要发送的 ASCII 帧
         if mode == MODE_TARGET:
             payload = detect_targets(target_detector, frame, target_distance_estimator)
         else:
-            payload = detect_zone(
-                zone_detector,
+            payload = detect_red_zone(
                 frame,
                 target_detector.input_width(),
                 target_detector.input_height(),
-                zone_distance_estimator,
             )
         draw_mode_indicator(frame, mode)  # 左上角叠加当前模式编号
         serial.write(payload.encode("ascii"))  # 每帧通过串口发送一次

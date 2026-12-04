@@ -5,9 +5,6 @@ author: Codex
 icon: ''
 desc: Switch target and single-zone t,x,y,line output over UART4
 files:
-  - models\changdi_yolo11_npu.axmodel
-  - models\changdi_yolo11_vnpu.axmodel
-  - models\changdi_yolo11.mud
   - models\target_yolo11_npu.axmodel
   - models\target_yolo11_vnpu.axmodel
   - models\target_yolo11.mud
@@ -17,6 +14,7 @@ files:
   - config.py
   - distance_calibration.json
   - distance.py
+  - hsv_tuner.py
   - main.py
   - protocol.py
   - rescue_detector_uart.py

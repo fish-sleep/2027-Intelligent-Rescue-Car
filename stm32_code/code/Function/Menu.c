@@ -188,12 +188,13 @@ typedef enum {
 #define MEMU_FIELD_STEER_MAX_RPM           (30.0f)
 
 /*
- * 紫色框 y 达到 Y_MIN 即判定到达物料区（停车、开框）。
- * Y_MAX 是期望判定带的上沿，仅作调参参考；Y 落在 Y_MIN～Y_MAX 内最理想。
- * 进入 SLOW_Y 后先降速再逼近，避免巡航速度冲过判定点。
+ * 紫色框 y 达到 Y_MIN(330) 即判定到位：停车、开框，随后执行推进/后退那一套投放动作。
+ * y 越大表示物料在画面里越靠下、离车越近，所以到位点从 300 提到 330。
+ * Y_MAX 只是期望到达时的参考上限，不参与判定。
+ * 进入 SLOW_Y 后先降速再逼近，避免 50 RPM 冲过判定点。
  */
-#define MEMU_FIELD_PURPLE_Y_MIN            (300)
-#define MEMU_FIELD_PURPLE_Y_MAX            (330)
+#define MEMU_FIELD_PURPLE_Y_MIN            (330)
+#define MEMU_FIELD_PURPLE_Y_MAX            (350)
 #define MEMU_FIELD_PURPLE_SLOW_Y_MIN       (280)
 #define MEMU_FIELD_CRUISE_RPM               (80.0f)
 #define MEMU_FIELD_SLOW_RPM                 (25.0f)
@@ -205,10 +206,14 @@ typedef enum {
 /* 视觉伺服最长时间：超时仍没到达就停车报错，避免一路开到场地边。 */
 #define MEMU_FIELD_APPROACH_TIMEOUT_MS      (6000U)
 
-/* 投放动作：开框 -> 前进 PUSH 推进去 -> 后退 BACK_OFF -> 闭框 -> 倒车 RETREAT。 */
-#define MEMU_FIELD_PUSH_FORWARD_MM         (100.0f)
-#define MEMU_FIELD_BACK_OFF_MM             (200.0f)
-#define MEMU_FIELD_RETREAT_MM              (1000.0f)
+/*
+ * 投放动作：开框 -> 前进 PUSH 推进去 -> 后退 BACK_OFF -> 闭框 -> 倒车 RETREAT。
+ * 轮径 70mm（一圈约 220mm），推进/后退都按"够用就好"取小值：
+ * 到位判据已经提到紫框 y≥330，车停得比原来近，不需要再走那么远。
+ */
+#define MEMU_FIELD_PUSH_FORWARD_MM         (50.0f)
+#define MEMU_FIELD_BACK_OFF_MM             (150.0f)
+#define MEMU_FIELD_RETREAT_MM              (400.0f)
 #define MEMU_FIELD_RETURN_FRAME_DEG        (25.0f)
 #define MEMU_RAD_PER_DEG                   (0.017453292519943295f)
 #define MEMU_CAMERA_START_COMMAND          "WULIAO"
@@ -1822,7 +1827,7 @@ void MEMU_Run(void)
         case RESCUE_FIELD_DROP_FRAME_OPEN:
             if ((uint32_t)(now - g_rescue_servo_start_tick) >=
                 MEMU_SERVO_SETTLE_MS) {
-                /* 机械框已张开，沿当前朝向前进 100 mm，把物资推进投放点。 */
+                /* 机械框已张开，沿当前朝向前进 50 mm，把物资推进投放点。 */
                 field_pose = Drive_GetPose();
                 if (Go_mm(MEMU_FIELD_PUSH_FORWARD_MM,
                           field_pose.heading_deg) == HAL_OK) {

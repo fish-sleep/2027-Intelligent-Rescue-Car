@@ -16,8 +16,12 @@ extern "C" {
  *   r 为正：在场地图中顺时针旋转，即从 +X 转向 +Y
  */
 
-/* 同步轮 30 齿、齿距 8 mm，电机每转一圈小车行进 240 mm。 */
-#define DRIVE_WHEEL_TRAVEL_PER_REV_MM       (280.0f)
+/*
+ * 驱动轮直径 70 mm，电机与轮子 1:1 直连：
+ * 每转一圈行进 π × 70 = 219.9 mm，里程计按这个值把编码器计数换算成毫米。
+ */
+#define DRIVE_WHEEL_DIAMETER_MM             (70.0f)
+#define DRIVE_WHEEL_TRAVEL_PER_REV_MM       (3.14159265f * DRIVE_WHEEL_DIAMETER_MM)
 
 /* 两侧驱动轮中心间距，实测 180 mm。 */
 #define DRIVE_TRACK_WIDTH_MM                (180.0f)

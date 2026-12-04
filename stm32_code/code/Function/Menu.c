@@ -20,6 +20,7 @@ typedef enum {
     RESCUE_BLUE_ESCAPE_FINAL_BACKWARD,
     RESCUE_WAIT_CAPTURE_FRAME_OPEN,
     RESCUE_WAIT_CAPTURE_DISTANCE,
+    RESCUE_WAIT_CAPTURE_APPROACH, /* 远距离先关门前进一段，再重新测距。 */
     RESCUE_WAIT_CAPTURE_FORWARD,
     RESCUE_WAIT_FRAME_CLOSE,
     RESCUE_WAIT_CAMERA_LOWER,
@@ -31,7 +32,7 @@ typedef enum {
     RESCUE_WAIT_REJECT_FRAME_RETURN,
     RESCUE_WAIT_REJECT_BLUE_FORWARD,
     RESCUE_WAIT_REJECT_BLUE_LEFT_TURN,
-    RESCUE_WAIT_FINAL_HEADING,
+    RESCUE_WAIT_FINAL_HEADING,    /* 摆正后收尾：停车并切入视觉纠偏。 */
     RESCUE_FIELD_NAVIGATION,      /* 放置区导航：朝放置区地点 1 直行。 */
     RESCUE_FIELD_ALIGN_POSTURE,   /* 放置区摆正姿态：航向修正到 -90°。 */
     RESCUE_FIELD_APPROACH,        /* 视觉伺服接近物料区，机械框保持闭合。 */
@@ -57,8 +58,9 @@ typedef enum {
 #define MEMU_INSPECTION_X_MAX              (470)
 #define MEMU_INSPECTION_Y_MIN              (130)
 #define MEMU_INSPECTION_Y_MAX              (400)
-#define MEMU_SECONDARY_X_MIN               (250)
-#define MEMU_SECONDARY_X_MAX               (340)
+/* 第二轮可接受窗口：X 260～330（与视觉伺服第二轮窗口一致）。 */
+#define MEMU_SECONDARY_X_MIN               (260)
+#define MEMU_SECONDARY_X_MAX               (330)
 #define MEMU_SECONDARY_Y_MIN               (260)
 #define MEMU_SECONDARY_Y_MAX               (330)
 #define MEMU_SECONDARY_LOCK_NONE            (0U)
@@ -68,14 +70,40 @@ typedef enum {
 #define MEMU_MULTI_TARGET_X_MAX            (330)
 #define MEMU_MULTI_TARGET_Y_MIN            (220)
 #define MEMU_MULTI_TARGET_Y_MAX            (310)
-#define MEMU_FIRST_GREEN_X_MIN             (280)
-#define MEMU_FIRST_GREEN_X_MAX             (330)
+/* 首轮可接受窗口：X 290～320（区间中心 305，与视觉伺服纠偏中心一致）。 */
+#define MEMU_FIRST_GREEN_X_MIN             (290)
+#define MEMU_FIRST_GREEN_X_MAX             (320)
 #define MEMU_FIRST_GREEN_Y_MIN             (250)
 #define MEMU_FIRST_GREEN_Y_MAX             (350)
 #define MEMU_MULTI_GREEN_Y_SPREAD_MAX      (40)
 #define MEMU_MULTI_TARGET_MIN_COUNT        (2U) /* 不分颜色，且带内必须有绿色 */
 #define MEMU_GREEN_ALIGN_STEP_DEG          (5.0f)
 #define MEMU_MULTI_ALIGN_STEP_DEG          (15.0f)
+/*
+ * 物料模式横向对准：把目标 X 与目标中心 305 的像素偏差换算成这一步要转的航向角：
+ *   step_deg = (x - 305) / k        k = 每度多少像素(px/deg)
+ *   |x-305| <= 15 (首轮窗口 290～320) -> 0°：已对准，直接进测距采样
+ *   其余按比例算，再限制到 2°～20°：偏差大转得多，偏差小也至少转 2°
+ * k 不写死：每实际转过一步，就用"转了多少度、下一步目标像素移了多少"反推 k，
+ *   再做滑动平均更新（在线标定 P 增益）。这样不同相机/安装高度都能自动适应，
+ *   不会因为固定 K 偏大而反复过冲、收不进死区。
+ */
+#define MEMU_TARGET_ALIGN_CENTER_X  ((MEMU_FIRST_GREEN_X_MIN + MEMU_FIRST_GREEN_X_MAX) / 2)
+#define MEMU_TARGET_ALIGN_MIN_DEG          (2.0f)
+#define MEMU_TARGET_ALIGN_MAX_DEG          (20.0f)
+/*
+ * k 的初始值(px/deg)：按 640 像素宽、约 64° 水平视场粗估为 10。
+ * 初值宁可偏大(k 大 → 第一步偏小、最多多转几次)，首次转动后就被在线标定覆盖。
+ */
+#define MEMU_TARGET_ALIGN_INIT_PX_PER_DEG  (10.0f)
+/* 在线标定时 k 的合理区间，超出说明这次测量不可信，直接丢弃。 */
+#define MEMU_TARGET_ALIGN_MIN_PX_PER_DEG   (0.5f)
+#define MEMU_TARGET_ALIGN_MAX_PX_PER_DEG   (80.0f)
+/* 标定样本取舍：转动后目标像素位移太小(没测准)或太大(换目标/误检)都不采信。 */
+#define MEMU_TARGET_ALIGN_CALIB_MIN_MOVE_PX (3.0f)
+#define MEMU_TARGET_ALIGN_CALIB_MAX_MOVE_PX (200.0f)
+/* 标定滑动平均系数：新样本占 1/2，收敛快又不被单帧抖动带跑。 */
+#define MEMU_TARGET_ALIGN_CALIB_ALPHA      (0.5f)
 /* 图像 X 增大表示目标在右侧；若摄像头画面镜像，只需改成 -1.0f。 */
 #define MEMU_TARGET_TURN_SIGN              (1.0f)
 /* drive.h 中正角为顺时针：左转减 15°，图像目标偏左时减 5°。 */
@@ -85,11 +113,19 @@ typedef enum {
 #define MEMU_CAPTURE_FORWARD_MM            (100.0f)
 /*
  * 开框后的前进量改由摄像头对目标的测距决定：
- * 测距为 0（未知）时退回 MEMU_CAPTURE_FINAL_FORWARD_MM，
- * 超过 MEMU_CAPTURE_FORWARD_MAX_MM 时按上限截断，避免误检导致冲太远。
+ * 测距为 0（未知）时退回 MEMU_CAPTURE_FINAL_FORWARD_MM。
+ * 测距超过 MEMU_CAPTURE_LONG_DISTANCE_MM 的情况已被下面的远距离预前进处理掉，
+ * 所以开框后的前进量不会超过 600mm，不再需要单独的上限截断。
  */
 #define MEMU_CAPTURE_FINAL_FORWARD_MM      (150.0f)
-#define MEMU_CAPTURE_FORWARD_MAX_MM        (1500.0f)
+/*
+ * 远距离抓取：测出的物料距离超过 MEMU_CAPTURE_LONG_DISTANCE_MM 时，
+ * 先关门直线前进 MEMU_CAPTURE_LONG_APPROACH_MM 把距离拉近，
+ * 再重新测距，用新的测距值决定开框后的前进量。
+ * 每次抓取只预前进一次，避免测距一直判远时一路往前顶。
+ */
+#define MEMU_CAPTURE_LONG_DISTANCE_MM      (600.0f)
+#define MEMU_CAPTURE_LONG_APPROACH_MM      (150.0f)
 /*
  * 测距采样：停车后连续取 5 帧目标测距，去掉最大值和最小值，
  * 用剩下 3 个的平均值作为前进量，避免单帧抖动。
@@ -161,11 +197,16 @@ typedef enum {
 #define MEMU_FIELD_PURPLE_SLOW_Y_MIN       (280)
 #define MEMU_FIELD_CRUISE_RPM               (80.0f)
 #define MEMU_FIELD_SLOW_RPM                 (25.0f)
+/*
+ * 视觉纠偏(FIELD_APPROACH)的前进转速：单独 50 RPM，
+ * 定点导航的直线速度仍由 MEMU_FIELD_CRUISE_RPM(80) 决定，互不影响。
+ */
+#define MEMU_FIELD_APPROACH_RPM             (50.0f)
 /* 视觉伺服最长时间：超时仍没到达就停车报错，避免一路开到场地边。 */
 #define MEMU_FIELD_APPROACH_TIMEOUT_MS      (6000U)
 
 /* 投放动作：开框 -> 前进 PUSH 推进去 -> 后退 BACK_OFF -> 闭框 -> 倒车 RETREAT。 */
-#define MEMU_FIELD_PUSH_FORWARD_MM         (150.0f)
+#define MEMU_FIELD_PUSH_FORWARD_MM         (100.0f)
 #define MEMU_FIELD_BACK_OFF_MM             (200.0f)
 #define MEMU_FIELD_RETREAT_MM              (1000.0f)
 #define MEMU_FIELD_RETURN_FRAME_DEG        (25.0f)
@@ -196,6 +237,19 @@ static uint8_t g_capture_distance_frames;
 static int32_t g_capture_sample_type;
 static int32_t g_capture_sample_x;
 static int32_t g_capture_sample_y;
+/* 本次抓取是否已经做过"远距离预前进"，保证每次抓取最多预前进一次。 */
+static uint8_t g_capture_long_approach_done;
+/*
+ * 横向对准的在线标定状态：
+ *   g_align_px_per_deg  —— 当前估计的"每度多少像素"；
+ *   g_align_pending     —— 上一步已经转出去，等待下一次观测来反推 k；
+ *   另外三个变量记录这次转动的角度、转动前的偏差和目标类别。
+ */
+static float g_align_px_per_deg = MEMU_TARGET_ALIGN_INIT_PX_PER_DEG;
+static float g_align_last_turn_deg;
+static int32_t g_align_last_error_px;
+static int32_t g_align_last_target_type;
+static uint8_t g_align_calib_pending;
 /* 框取前进期间冻结画面处理，避免识别到别的物料干扰状态机。 */
 static uint8_t g_capture_frame_lock;
 static uint8_t g_secondary_lock_type;
@@ -427,7 +481,7 @@ static uint8_t MEMU_FindBestGreenTarget(const CAM_Target *targets,
     if (green_count >= MEMU_MULTI_TARGET_MIN_COUNT) {
         if (in_range_green_count != 0U) {
             /*
-             * Y 合格目标中优先选 X 已在 280～330 的；否则选离该区间最近的。
+             * Y 合格目标中优先选 X 已在 290～320 的；否则选离该区间最近的。
              * 多个 X 都合格时，再选最接近区间中心 305 的目标。
              */
             *selected_target = targets[best_x_in_range_index];
@@ -564,20 +618,20 @@ static HAL_StatusTypeDef MEMU_BeginDistanceSampling(const CAM_Target *target)
     g_capture_sample_type = target->type;
     g_capture_sample_x = target->x;
     g_capture_sample_y = target->y;
+    /* 新的一次抓取：远距离预前进的机会重新计数。 */
+    g_capture_long_approach_done = 0U;
     g_rescue_state = RESCUE_WAIT_CAPTURE_DISTANCE;
     return HAL_OK;
 }
 
 /*
  * 开始框取：先把机械框张开(0°)，等伺服稳定后按 forward_mm 前进。
- * forward_mm 为负表示没有有效测距，退回固定值；超过上限时截断。
+ * forward_mm 为负表示没有有效测距，退回固定值。
  */
 static HAL_StatusTypeDef MEMU_StartCapture(float forward_mm)
 {
     if (forward_mm < 0.0f) {
         forward_mm = MEMU_CAPTURE_FINAL_FORWARD_MM;
-    } else if (forward_mm > MEMU_CAPTURE_FORWARD_MAX_MM) {
-        forward_mm = MEMU_CAPTURE_FORWARD_MAX_MM;
     }
     g_capture_forward_mm = forward_mm;
 
@@ -592,6 +646,94 @@ static HAL_StatusTypeDef MEMU_StartCapture(float forward_mm)
     return HAL_OK;
 }
 
+/*
+ * 用上一次转动的实际效果在线标定 px→deg：
+ *   转过 Δθ 后，偏差 e 从 e0 变成 e1（e = x - 305），
+ *   实测 k = (e0 - e1) / Δθ，即"每度让目标移动多少像素"。
+ * 只在确实转过(跳过 2° 以下)、还是同一类目标、位移量合理时才采信。
+ */
+static void MEMU_AlignCalibrate(const CAM_Target *target)
+{
+    float delta_deg;
+    float moved_px;
+    float gain_meas;
+
+    if ((g_align_calib_pending == 0U) || (target == NULL)) return;
+
+    /* 不管这次样本用不用，这次观测都算把上一步的结果消费掉了。 */
+    g_align_calib_pending = 0U;
+
+    delta_deg = g_align_last_turn_deg;
+    if ((delta_deg < MEMU_TARGET_ALIGN_MIN_DEG) &&
+        (delta_deg > -MEMU_TARGET_ALIGN_MIN_DEG)) {
+        return;
+    }
+    if (target->type != g_align_last_target_type) return;
+
+    /* 向右转(Δθ>0)时 x 变小，所以 moved_px 与 Δθ 同号才算有效样本。 */
+    moved_px = (float)g_align_last_error_px -
+               (float)(target->x - (int32_t)MEMU_TARGET_ALIGN_CENTER_X);
+    if ((moved_px * delta_deg) <= 0.0f) return;
+    if (moved_px < 0.0f) moved_px = -moved_px;
+    if ((moved_px < MEMU_TARGET_ALIGN_CALIB_MIN_MOVE_PX) ||
+        (moved_px > MEMU_TARGET_ALIGN_CALIB_MAX_MOVE_PX)) {
+        return;
+    }
+
+    gain_meas = moved_px / ((delta_deg < 0.0f) ? -delta_deg : delta_deg);
+    if (gain_meas < MEMU_TARGET_ALIGN_MIN_PX_PER_DEG) {
+        gain_meas = MEMU_TARGET_ALIGN_MIN_PX_PER_DEG;
+    } else if (gain_meas > MEMU_TARGET_ALIGN_MAX_PX_PER_DEG) {
+        gain_meas = MEMU_TARGET_ALIGN_MAX_PX_PER_DEG;
+    }
+    g_align_px_per_deg = MEMU_TARGET_ALIGN_CALIB_ALPHA * gain_meas +
+                         (1.0f - MEMU_TARGET_ALIGN_CALIB_ALPHA) *
+                         g_align_px_per_deg;
+}
+
+/* 记录这一拍实际下达的转角，供下一次观测做在线标定。 */
+static void MEMU_AlignRecordTurn(const CAM_Target *target, float turn_deg)
+{
+    if (target == NULL) return;
+
+    g_align_last_error_px = target->x - (int32_t)MEMU_TARGET_ALIGN_CENTER_X;
+    g_align_last_turn_deg = turn_deg;
+    g_align_last_target_type = target->type;
+    g_align_calib_pending = 1U;
+}
+
+/*
+ * 物料模式横向对准的航向步长（度，带符号：正=向右转）。
+ *   返回 0 表示已在首轮可接受窗口(290～320)内，不需要再转。
+ *   步长 = 偏差 / 在线标定出的 k，并限制在 2°～20°。
+ */
+static float MEMU_TargetAlignStepDeg(const CAM_Target *target)
+{
+    int32_t inner_half_px;
+    int32_t error_px;
+    float step_deg;
+
+    if (target == NULL) return 0.0f;
+
+    /* 先吃掉上一步的转动结果，把 k 标定好再算这一步。 */
+    MEMU_AlignCalibrate(target);
+
+    inner_half_px = (MEMU_FIRST_GREEN_X_MAX - MEMU_FIRST_GREEN_X_MIN) / 2;
+    error_px = target->x - (int32_t)MEMU_TARGET_ALIGN_CENTER_X;
+    if (MEMU_AbsI32(error_px) <= inner_half_px) {
+        return 0.0f;
+    }
+
+    step_deg = (float)MEMU_AbsI32(error_px) / g_align_px_per_deg;
+    if (step_deg < MEMU_TARGET_ALIGN_MIN_DEG) {
+        step_deg = MEMU_TARGET_ALIGN_MIN_DEG;
+    } else if (step_deg > MEMU_TARGET_ALIGN_MAX_DEG) {
+        step_deg = MEMU_TARGET_ALIGN_MAX_DEG;
+    }
+
+    return (error_px > 0) ? step_deg : -step_deg;
+}
+
 static HAL_StatusTypeDef MEMU_AdjustToGreenTarget(const CAM_Target *target,
                                                   uint8_t target_count,
                                                   uint8_t green_target_count,
@@ -601,6 +743,7 @@ static HAL_StatusTypeDef MEMU_AdjustToGreenTarget(const CAM_Target *target,
                                                   int32_t group_y_max)
 {
     HAL_StatusTypeDef status;
+    float applied_deg;
 
     (void)target_count;
     (void)green_target_count;
@@ -608,18 +751,18 @@ static HAL_StatusTypeDef MEMU_AdjustToGreenTarget(const CAM_Target *target,
     (void)group_y_min;
     (void)group_y_max;
 
+    if (target == NULL) return HAL_ERROR;
+
+    /* 带符号的步长；窗口内返回 0，直接进测距采样。 */
+    applied_deg = MEMU_TargetAlignStepDeg(target);
+
     if ((x_first_adjust != 0U) &&
         ((target->x < MEMU_FIRST_GREEN_X_MIN) ||
          (target->x > MEMU_FIRST_GREEN_X_MAX))) {
-        /* 紧密多目标组固定向右转 5°，直到所选目标 X 合格。 */
-        status = MEMU_TurnRelative(MEMU_GREEN_ALIGN_STEP_DEG);
-    } else if (target->x > MEMU_FIRST_GREEN_X_MAX) {
-        /* X>330 时小车向右转 5°。 */
-        status = MEMU_TurnRelative(MEMU_GREEN_ALIGN_STEP_DEG);
-    } else if (target->x < MEMU_FIRST_GREEN_X_MIN) {
-        /* X<280 时小车向左转 5°。 */
-        status = MEMU_TurnRelative(-MEMU_GREEN_ALIGN_STEP_DEG);
-    } else {
+        /* 紧密多目标组固定向右转，直到所选目标 X 合格。 */
+        applied_deg = (applied_deg < 0.0f) ? -applied_deg : applied_deg;
+    } else if ((target->x >= MEMU_FIRST_GREEN_X_MIN) &&
+               (target->x <= MEMU_FIRST_GREEN_X_MAX)) {
         /*
          * 横向已对准画面中间，进入测距采样：停稳后连续取 5 帧目标测距，
          * 去掉极值取平均作为前进量，纵向不再用像素阈值试探。
@@ -627,6 +770,9 @@ static HAL_StatusTypeDef MEMU_AdjustToGreenTarget(const CAM_Target *target,
         return MEMU_BeginDistanceSampling(target);
     }
 
+    /* 其余情况是 X 偏出窗口：applied_deg 已带符号（正=向右），直接用。 */
+    MEMU_AlignRecordTurn(target, applied_deg);
+    status = MEMU_TurnRelative(applied_deg);
     if (status == HAL_OK) g_rescue_state = RESCUE_WAIT_TARGET_ADJUST;
     return status;
 }
@@ -706,6 +852,7 @@ static HAL_StatusTypeDef MEMU_AdjustSecondaryTargetGroup(
     int32_t best_score;
     int32_t delta_x;
     int32_t delta_y;
+    float step_deg;
 
     if ((targets == NULL) || (target_count == 0U)) return HAL_ERROR;
 
@@ -719,10 +866,24 @@ static HAL_StatusTypeDef MEMU_AdjustSecondaryTargetGroup(
             MEMU_SECONDARY_LOCK_ORANGE : MEMU_SECONDARY_LOCK_GREEN_BLACK;
     }
 
+    /*
+     * 带符号的步长（正=向右转）：内部会先用上一次转动的结果标定 k，
+     * 目标已出第二轮窗口(260/330)时偏差大，自然取到最大 20°。
+     */
+    step_deg = MEMU_TargetAlignStepDeg(&selected_target);
+
     if (selected_target.x < MEMU_SECONDARY_X_MIN) {
-        status = MEMU_TurnRelative(-MEMU_GREEN_ALIGN_STEP_DEG);
+        if (step_deg > -MEMU_TARGET_ALIGN_MIN_DEG) {
+            step_deg = -MEMU_TARGET_ALIGN_MIN_DEG;
+        }
+        MEMU_AlignRecordTurn(&selected_target, step_deg);
+        status = MEMU_TurnRelative(step_deg);
     } else if (selected_target.x > MEMU_SECONDARY_X_MAX) {
-        status = MEMU_TurnRelative(MEMU_GREEN_ALIGN_STEP_DEG);
+        if (step_deg < MEMU_TARGET_ALIGN_MIN_DEG) {
+            step_deg = MEMU_TARGET_ALIGN_MIN_DEG;
+        }
+        MEMU_AlignRecordTurn(&selected_target, step_deg);
+        status = MEMU_TurnRelative(step_deg);
     } else if (selected_target.y < MEMU_SECONDARY_Y_MIN) {
         status = Go_Line_mm(MEMU_CAPTURE_FORWARD_MM);
     } else if (selected_target.y > MEMU_SECONDARY_Y_MAX) {
@@ -785,6 +946,10 @@ HAL_StatusTypeDef MEMU_Init(void)
     g_blue_escape_first_turn_deg = 0.0f;
     g_blue_escape_return_turn_deg = 0.0f;
     MEMU_ResetCaptureDistance();
+    g_capture_long_approach_done = 0U;
+    /* 新一轮任务重新学习 px→deg 的标定值。 */
+    g_align_px_per_deg = MEMU_TARGET_ALIGN_INIT_PX_PER_DEG;
+    g_align_calib_pending = 0U;
     g_capture_frame_lock = 0U;
     g_capture_forward_mm = MEMU_CAPTURE_FINAL_FORWARD_MM;
     MEMU_ResetFieldVision();
@@ -891,7 +1056,7 @@ void MEMU_Run(void)
     purple_found = 0U;
     purple_x = 0;
     purple_y = 0;
-    field_forward_rpm = MEMU_FIELD_CRUISE_RPM;
+    field_forward_rpm = MEMU_FIELD_APPROACH_RPM;
     field_steer_rpm = 0.0f;
     frame_y_min = 0;
     frame_y_max = 0;
@@ -1034,7 +1199,7 @@ void MEMU_Run(void)
                     (frame_black_count != 0U));
                 /*
                  * 第二轮起只判断窗口内的目标组合；窗口外目标不再阻止框取。
-                 * 只要 X=250～340、Y=260～330 内存在允许组合即可执行。
+                 * 只要 X=260～330、Y=260～330 内存在允许组合即可执行。
                  */
                 search_target_available = MEMU_IsAllowedTargetGroup(
                     secondary_target_count,
@@ -1254,13 +1419,31 @@ void MEMU_Run(void)
                  (uint8_t)MEMU_CAPTURE_DISTANCE_SAMPLES) ||
                 (g_capture_distance_frames >=
                  (uint8_t)MEMU_CAPTURE_DISTANCE_MAX_FRAMES)) {
+                int32_t distance_mm;
                 int32_t forward_mm;
 
                 /*
                  * 先对 5 个样本去极值求平均，再扣掉固定余量作为实际前进量。
                  * 一个有效样本都没有时用 -1 通知 StartCapture 退回固定值。
                  */
-                forward_mm = MEMU_AverageTrimmedDistance();
+                distance_mm = MEMU_AverageTrimmedDistance();
+
+                if ((distance_mm > (int32_t)MEMU_CAPTURE_LONG_DISTANCE_MM) &&
+                    (g_capture_long_approach_done == 0U)) {
+                    /*
+                     * 物料还太远(>600mm)：框保持闭合先直线前进 150mm，
+                     * 到点后重新采样测距，开框后的前进量用新的测距决定。
+                     */
+                    g_capture_long_approach_done = 1U;
+                    if (Go_Line_mm(MEMU_CAPTURE_LONG_APPROACH_MM) == HAL_OK) {
+                        g_rescue_state = RESCUE_WAIT_CAPTURE_APPROACH;
+                    } else {
+                        MEMU_RescueFail();
+                    }
+                    break;
+                }
+
+                forward_mm = distance_mm;
                 if (forward_mm > 0) {
                     forward_mm -= (int32_t)MEMU_CAPTURE_DISTANCE_OFFSET_MM;
                     if (forward_mm < 0) {
@@ -1274,6 +1457,33 @@ void MEMU_Run(void)
                 if (MEMU_StartCapture((float)forward_mm) != HAL_OK) {
                     MEMU_RescueFail();
                 }
+            }
+            break;
+
+        case RESCUE_WAIT_CAPTURE_APPROACH:
+            /*
+             * 远距离预前进结束：清空旧样本、保留目标类别，
+             * 用最近一帧刷新目标位置，再重新采样一次测距。
+             */
+            if (Drive_GetState() == DRIVE_STATE_ERROR) {
+                MEMU_RescueFail();
+            } else if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
+                CAM_Target sample_target;
+
+                Drive_Stop();
+                for (index = 0U;
+                     index < (uint8_t)MEMU_CAPTURE_DISTANCE_SAMPLES;
+                     index++) {
+                    g_capture_distance_samples[index] = 0;
+                }
+                g_capture_distance_count = 0U;
+                g_capture_distance_frames = 0U;
+                if (MEMU_FindSampleTarget(g_camera_targets, camera_target_count,
+                                          &sample_target) != 0U) {
+                    g_capture_sample_x = sample_target.x;
+                    g_capture_sample_y = sample_target.y;
+                }
+                g_rescue_state = RESCUE_WAIT_CAPTURE_DISTANCE;
             }
             break;
 
@@ -1478,9 +1688,12 @@ void MEMU_Run(void)
                 break;
             }
             if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
-                /* 后续投放流程尚未定义，先停车停在这里。 */
-                Drive_Stop();
-                g_rescue_state = RESCUE_STOPPED;
+                /*
+                 * 摆正完成：不再停车收尾，直接交给 FINAL_HEADING 状态，
+                 * 由它在下一拍停车并把状态机切入视觉纠偏(APPROACH)，
+                 * 纠偏到位后依次执行开框 -> 前进 -> 后退 -> 闭合。
+                 */
+                g_rescue_state = RESCUE_WAIT_FINAL_HEADING;
             }
             break;
 
@@ -1596,10 +1809,10 @@ void MEMU_Run(void)
                 break;
             }
 
-            /* 快到物料区时先降速，避免 80 RPM 冲过判定点。 */
+            /* 视觉纠偏巡航 50 RPM，快到物料区降到 25 RPM，避免冲过判定点。 */
             field_forward_rpm = ((purple_found != 0U) &&
                                  (purple_y >= MEMU_FIELD_PURPLE_SLOW_Y_MIN)) ?
-                                MEMU_FIELD_SLOW_RPM : MEMU_FIELD_CRUISE_RPM;
+                                MEMU_FIELD_SLOW_RPM : MEMU_FIELD_APPROACH_RPM;
             if (Drive_ForwardSteer(field_forward_rpm,
                                    field_steer_rpm) != HAL_OK) {
                 MEMU_RescueFail();
@@ -1609,7 +1822,7 @@ void MEMU_Run(void)
         case RESCUE_FIELD_DROP_FRAME_OPEN:
             if ((uint32_t)(now - g_rescue_servo_start_tick) >=
                 MEMU_SERVO_SETTLE_MS) {
-                /* 机械框已张开，沿当前朝向前进 150 mm，把物资推进投放点。 */
+                /* 机械框已张开，沿当前朝向前进 100 mm，把物资推进投放点。 */
                 field_pose = Drive_GetPose();
                 if (Go_mm(MEMU_FIELD_PUSH_FORWARD_MM,
                           field_pose.heading_deg) == HAL_OK) {

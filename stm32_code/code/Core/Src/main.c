@@ -48,7 +48,7 @@
 #define MAIN_START_CENTER_R1_DEG  (45.0f)
 #define MAIN_CENTER_SPIN_DEG          (360.0f)
 #define MAIN_CENTER_FRAME_OPEN_DEG  (0.0f)      /* 机械框抬起 */
-#define MAIN_CENTER_FRAME_RETURN_DEG (50.0f)    /* 机械框放下/闭合 */
+#define MAIN_CENTER_FRAME_RETURN_DEG (55.0f)    /* 机械框放下/闭合 */
 #define MAIN_CENTER_FRAME_HOLD_MS    (200U)
 
 

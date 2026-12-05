@@ -120,12 +120,11 @@ typedef enum {
 #define MEMU_CAPTURE_FINAL_FORWARD_MM      (150.0f)
 /*
  * 远距离抓取：测出的物料距离超过 MEMU_CAPTURE_LONG_DISTANCE_MM 时，
- * 先关门直线前进 MEMU_CAPTURE_LONG_APPROACH_MM 把距离拉近，
+ * 框保持闭合先直线前进"测距 − 600mm"，一步就把距离拉到 600mm 附近，
  * 再重新测距，用新的测距值决定开框后的前进量。
  * 每次抓取只预前进一次，避免测距一直判远时一路往前顶。
  */
 #define MEMU_CAPTURE_LONG_DISTANCE_MM      (600.0f)
-#define MEMU_CAPTURE_LONG_APPROACH_MM      (150.0f)
 /*
  * 测距采样：停车后连续取 5 帧目标测距，去掉最大值和最小值，
  * 用剩下 3 个的平均值作为前进量，避免单帧抖动。
@@ -1426,6 +1425,7 @@ void MEMU_Run(void)
                  (uint8_t)MEMU_CAPTURE_DISTANCE_MAX_FRAMES)) {
                 int32_t distance_mm;
                 int32_t forward_mm;
+                int32_t approach_mm;
 
                 /*
                  * 先对 5 个样本去极值求平均，再扣掉固定余量作为实际前进量。
@@ -1436,11 +1436,14 @@ void MEMU_Run(void)
                 if ((distance_mm > (int32_t)MEMU_CAPTURE_LONG_DISTANCE_MM) &&
                     (g_capture_long_approach_done == 0U)) {
                     /*
-                     * 物料还太远(>600mm)：框保持闭合先直线前进 150mm，
+                     * 物料还太远(>600mm)：框保持闭合，先直线前进
+                     * "测得距离 − 600mm"，一步把距离拉到 600mm 附近；
                      * 到点后重新采样测距，开框后的前进量用新的测距决定。
                      */
+                    approach_mm = distance_mm -
+                                  (int32_t)MEMU_CAPTURE_LONG_DISTANCE_MM;
                     g_capture_long_approach_done = 1U;
-                    if (Go_Line_mm(MEMU_CAPTURE_LONG_APPROACH_MM) == HAL_OK) {
+                    if (Go_Line_mm((float)approach_mm) == HAL_OK) {
                         g_rescue_state = RESCUE_WAIT_CAPTURE_APPROACH;
                     } else {
                         MEMU_RescueFail();

@@ -17,11 +17,12 @@ extern "C" {
  */
 
 /*
- * 驱动轮直径 70 mm，电机与轮子 1:1 直连：
- * 每转一圈行进 π × 70 = 219.9 mm，里程计按这个值把编码器计数换算成毫米。
+ * 电机每转一圈小车实际行进 280 mm（实测标定值，恢复成原来的里程计算）。
+ * 注意：轮径 70 mm 对应 π × 70 ≈ 219.9 mm，和 280 差 27%，
+ * 说明电机与轮子之间不是 1:1 直连（有减速/同步带），
+ * 所以这里必须用实测值，不能按轮径折算，否则所有直线距离都会跑偏。
  */
-#define DRIVE_WHEEL_DIAMETER_MM             (70.0f)
-#define DRIVE_WHEEL_TRAVEL_PER_REV_MM       (3.14159265f * DRIVE_WHEEL_DIAMETER_MM)
+#define DRIVE_WHEEL_TRAVEL_PER_REV_MM       (280.0f)
 
 /* 两侧驱动轮中心间距，实测 180 mm。 */
 #define DRIVE_TRACK_WIDTH_MM                (180.0f)

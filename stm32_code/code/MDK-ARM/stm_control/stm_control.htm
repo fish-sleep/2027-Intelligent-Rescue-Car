@@ -3,9 +3,9 @@
 <title>Static Call Graph - [stm_control\stm_control.axf]</title></head>
 <body><HR>
 <H1>Static Call Graph for image stm_control\stm_control.axf</H1><HR>
-<BR><P>#&#060CALLGRAPH&#062# ARM Linker, 6220000: Last Updated: Fri Dec  4 17:04:24 2026
+<BR><P>#&#060CALLGRAPH&#062# ARM Linker, 6220000: Last Updated: Sun Dec  6 15:30:18 2026
 <BR><P>
-<H3>Maximum Stack Usage =        644 bytes + Unknown(Cycles, Untraceable Function Pointers)</H3><H3>
+<H3>Maximum Stack Usage =        604 bytes + Unknown(Cycles, Untraceable Function Pointers)</H3><H3>
 Call chain for Maximum Stack Depth:</H3>
 main &rArr; MEMU_Run &rArr; MEMU_AdjustSecondaryTargetGroup &rArr; MEMU_MoveBackward &rArr; Drive_GoTo_Angle &rArr; __hardfp_sinf &rArr; __mathlib_rredf2
 <P>
@@ -655,7 +655,6 @@ Global Symbols
 </UL>
 <BR>[Called By]<UL><LI><a href="#[5b]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;main
 <LI><a href="#[c3]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_Run
-<LI><a href="#[b8]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_AdjustSecondaryTargetGroup
 <LI><a href="#[bb]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_MoveBackward
 </UL>
 
@@ -1176,8 +1175,8 @@ Global Symbols
 <BR>[Called By]<UL><LI><a href="#[5b]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;main
 </UL>
 
-<P><STRONG><a name="[c3]"></a>MEMU_Run</STRONG> (Thumb, 5160 bytes, Stack size 240 bytes, menu.o(.text.MEMU_Run))
-<BR><BR>[Stack]<UL><LI>Max Depth = 524<LI>Call Chain = MEMU_Run &rArr; MEMU_AdjustSecondaryTargetGroup &rArr; MEMU_MoveBackward &rArr; Drive_GoTo_Angle &rArr; __hardfp_sinf &rArr; __mathlib_rredf2
+<P><STRONG><a name="[c3]"></a>MEMU_Run</STRONG> (Thumb, 4768 bytes, Stack size 232 bytes, menu.o(.text.MEMU_Run))
+<BR><BR>[Stack]<UL><LI>Max Depth = 484<LI>Call Chain = MEMU_Run &rArr; MEMU_AdjustSecondaryTargetGroup &rArr; MEMU_MoveBackward &rArr; Drive_GoTo_Angle &rArr; __hardfp_sinf &rArr; __mathlib_rredf2
 </UL>
 <BR>[Calls]<UL><LI><a href="#[7e]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Drive_ForwardSteer
 <LI><a href="#[80]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Drive_GoTo_Angle
@@ -1399,7 +1398,7 @@ Global Symbols
 <BR>[Address Reference Count : 1]<UL><LI> startup_stm32f407xx.o(RESET)
 </UL>
 <P><STRONG><a name="[5b]"></a>main</STRONG> (Thumb, 3200 bytes, Stack size 120 bytes, main.o(.text.main))
-<BR><BR>[Stack]<UL><LI>Max Depth = 644<LI>Call Chain = main &rArr; MEMU_Run &rArr; MEMU_AdjustSecondaryTargetGroup &rArr; MEMU_MoveBackward &rArr; Drive_GoTo_Angle &rArr; __hardfp_sinf &rArr; __mathlib_rredf2
+<BR><BR>[Stack]<UL><LI>Max Depth = 604<LI>Call Chain = main &rArr; MEMU_Run &rArr; MEMU_AdjustSecondaryTargetGroup &rArr; MEMU_MoveBackward &rArr; Drive_GoTo_Angle &rArr; __hardfp_sinf &rArr; __mathlib_rredf2
 </UL>
 <BR>[Calls]<UL><LI><a href="#[d1]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MX_TIM3_Init
 <LI><a href="#[cc]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MX_TIM1_Init
@@ -1464,7 +1463,6 @@ Global Symbols
 <BR>[Called By]<UL><LI><a href="#[8f]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Drive_Update
 <LI><a href="#[80]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Drive_GoTo_Angle
 <LI><a href="#[95]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Go_mm
-<LI><a href="#[b8]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_AdjustSecondaryTargetGroup
 <LI><a href="#[bb]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_MoveBackward
 </UL>
 
@@ -1481,7 +1479,6 @@ Global Symbols
 <BR>[Called By]<UL><LI><a href="#[8f]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Drive_Update
 <LI><a href="#[80]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Drive_GoTo_Angle
 <LI><a href="#[95]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Go_mm
-<LI><a href="#[b8]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_AdjustSecondaryTargetGroup
 <LI><a href="#[bb]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_MoveBackward
 </UL>
 
@@ -1533,7 +1530,7 @@ Local Symbols
 <LI><a href="#[b8]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_AdjustSecondaryTargetGroup
 </UL>
 
-<P><STRONG><a name="[bf]"></a>MEMU_BeginDistanceSampling</STRONG> (Thumb, 68 bytes, Stack size 8 bytes, menu.o(.text.MEMU_BeginDistanceSampling))
+<P><STRONG><a name="[bf]"></a>MEMU_BeginDistanceSampling</STRONG> (Thumb, 66 bytes, Stack size 8 bytes, menu.o(.text.MEMU_BeginDistanceSampling))
 <BR><BR>[Stack]<UL><LI>Max Depth = 64<LI>Call Chain = MEMU_BeginDistanceSampling &rArr; Drive_Stop &rArr; HAL_UART_Transmit
 </UL>
 <BR>[Calls]<UL><LI><a href="#[8a]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Drive_Stop
@@ -1567,18 +1564,15 @@ Local Symbols
 <BR>[Called By]<UL><LI><a href="#[c3]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_Run
 </UL>
 
-<P><STRONG><a name="[b8]"></a>MEMU_AdjustSecondaryTargetGroup</STRONG> (Thumb, 912 bytes, Stack size 112 bytes, menu.o(.text.MEMU_AdjustSecondaryTargetGroup))
-<BR><BR>[Stack]<UL><LI>Max Depth = 284<LI>Call Chain = MEMU_AdjustSecondaryTargetGroup &rArr; MEMU_MoveBackward &rArr; Drive_GoTo_Angle &rArr; __hardfp_sinf &rArr; __mathlib_rredf2
+<P><STRONG><a name="[b8]"></a>MEMU_AdjustSecondaryTargetGroup</STRONG> (Thumb, 836 bytes, Stack size 80 bytes, menu.o(.text.MEMU_AdjustSecondaryTargetGroup))
+<BR><BR>[Stack]<UL><LI>Max Depth = 252<LI>Call Chain = MEMU_AdjustSecondaryTargetGroup &rArr; MEMU_MoveBackward &rArr; Drive_GoTo_Angle &rArr; __hardfp_sinf &rArr; __mathlib_rredf2
 </UL>
-<BR>[Calls]<UL><LI><a href="#[80]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Drive_GoTo_Angle
-<LI><a href="#[ba]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Drive_GetPose
+<BR>[Calls]<UL><LI><a href="#[ba]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Drive_GetPose
 <LI><a href="#[94]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Go_Line_mm
 <LI><a href="#[95]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Go_mm
 <LI><a href="#[8a]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Drive_Stop
 <LI><a href="#[bb]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_MoveBackward
 <LI><a href="#[b9]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_FindSecondaryTarget
-<LI><a href="#[82]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;__hardfp_sinf
-<LI><a href="#[81]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;__hardfp_cosf
 </UL>
 <BR>[Called By]<UL><LI><a href="#[c3]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_Run
 </UL>
@@ -1592,7 +1586,7 @@ Local Symbols
 <BR>[Called By]<UL><LI><a href="#[c3]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_Run
 </UL>
 
-<P><STRONG><a name="[bc]"></a>MEMU_AdjustToGreenTarget</STRONG> (Thumb, 432 bytes, Stack size 24 bytes, menu.o(.text.MEMU_AdjustToGreenTarget))
+<P><STRONG><a name="[bc]"></a>MEMU_AdjustToGreenTarget</STRONG> (Thumb, 428 bytes, Stack size 24 bytes, menu.o(.text.MEMU_AdjustToGreenTarget))
 <BR><BR>[Stack]<UL><LI>Max Depth = 140<LI>Call Chain = MEMU_AdjustToGreenTarget &rArr; Go_mm &rArr; __hardfp_sinf &rArr; __mathlib_rredf2
 </UL>
 <BR>[Calls]<UL><LI><a href="#[ba]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Drive_GetPose

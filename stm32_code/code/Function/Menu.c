@@ -120,12 +120,11 @@ typedef enum {
 #define MEMU_CAPTURE_FINAL_FORWARD_MM      (150.0f)
 /*
  * 远距离抓取：测出的物料距离超过 MEMU_CAPTURE_LONG_DISTANCE_MM 时，
- * 先关门直线前进 MEMU_CAPTURE_LONG_APPROACH_MM 把距离拉近，
+ * 框保持闭合先直线前进"测距 − 600mm"，一步就把距离拉到 600mm 附近，
  * 再重新测距，用新的测距值决定开框后的前进量。
  * 每次抓取只预前进一次，避免测距一直判远时一路往前顶。
  */
 #define MEMU_CAPTURE_LONG_DISTANCE_MM      (600.0f)
-#define MEMU_CAPTURE_LONG_APPROACH_MM      (150.0f)
 /*
  * 测距采样：停车后连续取 5 帧目标测距，去掉最大值和最小值，
  * 用剩下 3 个的平均值作为前进量，避免单帧抖动。
@@ -134,10 +133,10 @@ typedef enum {
 /* 采样的帧数上限：目标丢失时不能无限等，到上限就用已有样本。 */
 #define MEMU_CAPTURE_DISTANCE_MAX_FRAMES   (30U)
 /*
- * 平均测距后扣掉的余量：机械框本身有厚度，停在测得距离再往前 50mm
+* 平均测距后扣掉的余量：机械框本身有厚度，停在测得距离再往前 0mm，宏定义方便不同车模进行补偿
  * 开框就已经能把物料套进框内，避免直接顶到物料。
  */
-#define MEMU_CAPTURE_DISTANCE_OFFSET_MM    (50.0f)
+#define MEMU_CAPTURE_DISTANCE_OFFSET_MM    (0.0f)
 #define MEMU_BLUE_ESCAPE_MOVE_MM           (200.0f)
 #define MEMU_BLUE_ESCAPE_TURN_DEG          (50.0f)
 #define MEMU_BLUE_ESCAPE_X_MIDDLE          (330)
@@ -623,8 +622,11 @@ static HAL_StatusTypeDef MEMU_BeginDistanceSampling(const CAM_Target *target)
     g_capture_sample_type = target->type;
     g_capture_sample_x = target->x;
     g_capture_sample_y = target->y;
-    /* 新的一次抓取：远距离预前进的机会重新计数。 */
-    g_capture_long_approach_done = 0U;
+    /*
+     * 这里不清零 g_capture_long_approach_done：
+     * 远距离补偿每次抓取流程只做一次，统一在 RETREAT 切回物料识别时重置，
+     * 否则一次抓取里会"补偿一下、再补偿一下"地反复挪。
+     */
     g_rescue_state = RESCUE_WAIT_CAPTURE_DISTANCE;
     return HAL_OK;
 }
@@ -889,7 +891,15 @@ static HAL_StatusTypeDef MEMU_AdjustSecondaryTargetGroup(
         }
         MEMU_AlignRecordTurn(&selected_target, step_deg);
         status = MEMU_TurnRelative(step_deg);
+    } else if (selected_target.distance_mm > 0) {
+        /*
+         * 横向已对准、测距有效：直接进"测距采样 → 远则一次补偿到 600mm →
+         * 开框 → 按测距前进"的一次性抓取流程，
+         * 不再用 100mm 一步去把 y 磨进窗口。
+         */
+        return MEMU_BeginDistanceSampling(&selected_target);
     } else if (selected_target.y < MEMU_SECONDARY_Y_MIN) {
+        /* 兜底：摄像头没给测距时，才退回按 y 窗口一小步一小步逼近。 */
         status = Go_Line_mm(MEMU_CAPTURE_FORWARD_MM);
     } else if (selected_target.y > MEMU_SECONDARY_Y_MAX) {
         status = MEMU_MoveBackward(MEMU_APPROACH_MIN_STEP_MM);
@@ -1426,6 +1436,7 @@ void MEMU_Run(void)
                  (uint8_t)MEMU_CAPTURE_DISTANCE_MAX_FRAMES)) {
                 int32_t distance_mm;
                 int32_t forward_mm;
+                int32_t approach_mm;
 
                 /*
                  * 先对 5 个样本去极值求平均，再扣掉固定余量作为实际前进量。
@@ -1436,17 +1447,22 @@ void MEMU_Run(void)
                 if ((distance_mm > (int32_t)MEMU_CAPTURE_LONG_DISTANCE_MM) &&
                     (g_capture_long_approach_done == 0U)) {
                     /*
-                     * 物料还太远(>600mm)：框保持闭合先直线前进 150mm，
+                     * 物料还太远(>600mm)：框保持闭合，先直线前进
+                     * "测得距离 − 600mm"，一步把距离拉到 600mm 附近；
                      * 到点后重新采样测距，开框后的前进量用新的测距决定。
                      */
+                    approach_mm = distance_mm -
+                                  (int32_t)MEMU_CAPTURE_LONG_DISTANCE_MM;
                     g_capture_long_approach_done = 1U;
-                    if (Go_Line_mm(MEMU_CAPTURE_LONG_APPROACH_MM) == HAL_OK) {
+                    if (Go_Line_mm((float)approach_mm) == HAL_OK) {
                         g_rescue_state = RESCUE_WAIT_CAPTURE_APPROACH;
                     } else {
                         MEMU_RescueFail();
                     }
                     break;
                 }
+
+                /* 采样完成：直接进入"开框 → 按测距前进"的抓取动作。 */
 
                 forward_mm = distance_mm;
                 if (forward_mm > 0) {
@@ -1881,6 +1897,8 @@ void MEMU_Run(void)
                 CAM_SetReceiveMode(CAM_RECEIVE_TARGET_LIST);
                 Drive_SetForwardSpeed(0.0f);
                 g_secondary_lock_type = MEMU_SECONDARY_LOCK_NONE;
+                /* 新一轮抓取：远距离预前进的机会重新给一次。 */
+                g_capture_long_approach_done = 0U;
                 if (Servo_SetAngle(MEMU_CAMERA_Y_SERVO_INDEX,
                                    MEMU_CAMERA_Y_SEARCH_DEG) != HAL_OK) {
                     MEMU_RescueFail();

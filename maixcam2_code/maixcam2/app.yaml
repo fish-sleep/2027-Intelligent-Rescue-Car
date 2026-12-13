@@ -10,6 +10,7 @@ files:
   - models\target_yolo11.mud
   - __init__.py
   - app.yaml
+  - black.py
   - capture_dataset.py
   - config.py
   - distance_calibration.json
@@ -18,4 +19,4 @@ files:
   - main.py
   - protocol.py
   - rescue_detector_uart.py
-  - wifi_setup.py
+

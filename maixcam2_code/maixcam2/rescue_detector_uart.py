@@ -8,10 +8,12 @@ from maix import app, camera, display, err, image, nn, pinmap, tensor, uart
 # 优先按包方式相对导入(以包部署时);作为独立脚本运行时回退到顶层导入。
 try:
     from . import config
+    from . import black
     from .distance import DistanceEstimator
     from .protocol import CommandParser, CLASS_TYPES, encode_frame, encode_zone_frame
 except ImportError:
     import config
+    import black
     from distance import DistanceEstimator
     from protocol import CommandParser, CLASS_TYPES, encode_frame, encode_zone_frame
 
@@ -21,8 +23,8 @@ SCORE_OUTPUT = "/model.23/Sigmoid_output_0"  # 各 anchor 类别得分输出的�
 STRIDES = (8, 16, 32)  # YOLO11 三个检测头的下采样步长
 MAX_NMS_CANDIDATES = 300  # 进入 NMS 的最大候选框数,控制计算量
 MODE_TARGET = 1  # 模式 1:目标(物资/伤员/危险品)检测
-MODE_ZONE = 2  # 模式 2:红色投放区检测(LAB 阈值 + find_blobs,不用模型)
-START_IN_ZONE_MODE = 1  # 开机是否直接进入模式 2(1=开机就红色识别,0=先停在模式 1)
+MODE_ZONE = 2  # 模式 2:红色投放区(t=1) + 黑色边界(t=2,复用 black.py),不用模型
+START_IN_ZONE_MODE = 0  # 开机是否直接进入模式 2(1=开机就红/黑识别,0=先停在模式 1)
 
 
 class Detection:
@@ -281,44 +283,50 @@ def detect_targets(detector, frame, distance_estimator):
     return encode_frame(detections, detector.input_width(), detector.input_height())
 
 
-def detect_red_zone(frame, width, height):
-    """投放区模式:用 LAB 阈值找红色色块(不用模型),生成 (t,x,y,line) 帧。
+def detect_zone(frame, width, height, zone_filter, black_filter):
+    """投放区模式:红色(t=1)用本文件阈值识别,黑色(t=2)调用 black.detect_black。
 
-    阈值取 config.RED_LAB(L 0-80, A 40-80, B 10-80),
-    多块时取像素最多的那一块;line 暂固定 0(未知),下位机场地图只用 x/y。
+    输出优先级:红黑都识别到 -> 只发黑色中心;只有红 -> 发红中心;都没有 -> (0)。
+    line 暂固定 0(未标定),下位机场地图只用 x/y。
     """
-    blobs = frame.find_blobs(
-        [config.RED_LAB],  # 红色 LAB 阈值
-        roi=[0, 0, width, height],  # 全画面搜索
-        pixels_threshold=config.RED_PIXELS_MIN,  # 过滤小噪点
-        merge=True,  # 相邻红块合并(红色垫子可能被绿块/黑线切开)
-    )
-    if not blobs:
-        # 没找到红色:发送"(0)"表示无结果
-        return encode_zone_frame(None, width, height)
+    now = time.monotonic()
 
-    blob = max(blobs, key=lambda item: item.pixels())  # 取最大的红块
-    center_x = int(round(blob.x() + blob.w() / 2))
-    center_y = int(round(blob.y() + blob.h() / 2))
-    detection = {
-        "class_id": 0,  # 0 -> 协议里的 t=1(紫色/红色投放区同一编号)
-        "x": blob.x(),
-        "y": blob.y(),
-        "w": blob.w(),
-        "h": blob.h(),
-        "line": 0,  # 红色区距离尚未标定,0 表示 unknown
-    }
-    # 红色框 + 中心白点 + 像素数标注
-    frame.draw_rect(blob.x(), blob.y(), blob.w(), blob.h(),
-                    color=image.Color.from_rgb(255, 0, 0), thickness=3)
-    frame.draw_rect(center_x - 5, center_y - 5, 10, 10,
-                    color=image.Color.from_rgb(255, 255, 255), thickness=2)
-    frame.draw_string(
-        blob.x(),
-        max(0, blob.y() - 18),
-        "RED {}px ({},{})".format(blob.pixels(), center_x, center_y),
-        color=image.Color.from_rgb(0, 0, 0),
-    )
+    # ---- 黑色边界:先跑,必须在画任何叠加框之前,避免框线像素污染色块判定 ----
+    # black.detect_black 内部自带:空间滤波 + 红垫门限 + 时间滤波 + 画绿框
+    black_tracked = black.detect_black(frame, width, height, black_filter, now)
+
+    # ---- 红色投放区:LAB 阈值 + 空间滤波 + 时间滤波 ----
+    red_blobs = black.collect_blobs(frame, config.RED_LAB, config.RED_PIXELS_MIN,
+                                    width, height)
+    red = max(red_blobs, key=lambda b: b.pixels()) if red_blobs else None
+    candidates = []
+    if red is not None:
+        candidates.append((0, red.x(), red.y(), red.w(), red.h(), red.pixels()))
+    red_tracked = zone_filter.update(candidates, now)
+
+    # ---- 画原始候选:红框 ----
+    if red is not None:
+        frame.draw_rect(red.x(), red.y(), red.w(), red.h(),
+                        color=image.Color.from_rgb(255, 0, 0), thickness=2)
+        frame.draw_string(red.x(), max(0, red.y() - 18),
+                          "RED {}px".format(red.pixels()),
+                          color=image.Color.from_rgb(255, 80, 80))
+    # ---- 画红色跟踪框(蓝色粗框)+ 中心点 ----
+    if red_tracked is not None:
+        _, tx, ty, tw, th = red_tracked
+        frame.draw_rect(tx, ty, tw, th, color=image.Color.from_rgb(0, 120, 255), thickness=3)
+        frame.draw_rect(int(tx + tw / 2) - 5, int(ty + th / 2) - 5, 10, 10,
+                        color=image.Color.from_rgb(255, 255, 0), thickness=2)
+
+    # ---- 输出:黑优先(class_id=1 -> 协议 t=2),其次红(t=1),都没有发 (0) ----
+    if black_tracked is not None:
+        bx, by, bw, bh = black_tracked
+        detection = {"class_id": 1, "x": bx, "y": by, "w": bw, "h": bh, "line": 0}
+    elif red_tracked is not None:
+        _, rx, ry, rw, rh = red_tracked
+        detection = {"class_id": 0, "x": rx, "y": ry, "w": rw, "h": rh, "line": 0}
+    else:
+        detection = None
     return encode_zone_frame(detection, width, height)
 
 
@@ -339,7 +347,7 @@ def main():
     if START_IN_ZONE_MODE:
         # 调试用:开机直接进入模式 2(红色色块阈值),便于上板观察效果
         mode = MODE_ZONE
-        print("BOOT IN MODE 2 RED BLOB (threshold)")
+        print("BOOT IN MODE 2 RED/BLACK BLOB (threshold)")
 
 
     cam = camera.Camera(
@@ -353,6 +361,8 @@ def main():
         config.UART_BAUD, config.UART_TX_PIN, config.UART_RX_PIN
     ))
     last_log_time = 0.0  # 用于限制打印频率:每秒最多输出一条帧数据
+    zone_filter = black.ZoneFilter()  # 模式 2 多色投放区时间滤波器(实现在 black.py)
+    black_filter = black.BlackFilter()  # 模式 2 黑色时间滤波器(复用 black.py)
 
     while not app.need_exit():
         # 解析串口收到的模式切换命令
@@ -363,17 +373,19 @@ def main():
             elif command == "CHANGDI":
                 # 模式 2 走红色阈值,不需要加载任何模型
                 mode = MODE_ZONE
-                print("MODE 2 RED BLOB")
+                print("MODE 2 RED/BLACK BLOB")
 
         frame = cam.read()
         # 按当前模式推理,生成要发送的 ASCII 帧
         if mode == MODE_TARGET:
             payload = detect_targets(target_detector, frame, target_distance_estimator)
         else:
-            payload = detect_red_zone(
+            payload = detect_zone(
                 frame,
                 target_detector.input_width(),
                 target_detector.input_height(),
+                zone_filter,
+                black_filter,
             )
         draw_mode_indicator(frame, mode)  # 左上角叠加当前模式编号
         serial.write(payload.encode("ascii"))  # 每帧通过串口发送一次

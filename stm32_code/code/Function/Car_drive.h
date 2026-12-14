@@ -104,6 +104,12 @@ HAL_StatusTypeDef Go_Line_mm(float distance_mm);
  */
 HAL_StatusTypeDef Drive_TurnContinuous(float rotation_deg);
 
+/**
+ * 慢速原地连续旋转（搜索用）：以 rpm 的轮速差一直转，直到调用 Drive_Stop()。
+ * rpm 为正时航向角增大，为负时减小；轮速 6 rpm 约 18°/s（一圈约 20 s）。
+ */
+HAL_StatusTypeDef Drive_SpinContinuous(float rpm);
+
 /** 以指定转速持续直线前进，直到调用 Drive_Stop()。 */
 HAL_StatusTypeDef Drive_ForwardContinuous(float rpm);
 

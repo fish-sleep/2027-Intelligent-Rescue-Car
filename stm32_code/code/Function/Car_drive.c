@@ -24,7 +24,8 @@
 
 #define DRIVE_POSITION_TOLERANCE_MM         (20.0f)
 #define DRIVE_PATH_ALIGN_TOLERANCE_DEG      (5.0f)
-#define DRIVE_FINAL_HEADING_TOLERANCE_DEG   (2.0f)
+/* 航向 PD 的死区：1° 内认为已对准（原 2°，收紧后摆放/抓取的航向更准）。 */
+#define DRIVE_FINAL_HEADING_TOLERANCE_DEG   (1.0f)
 #define DRIVE_REALIGN_THRESHOLD_DEG         (35.0f)
 #define DRIVE_DIRECTION_COMPONENT_EPSILON   (0.0001f)
 
@@ -1246,6 +1247,50 @@ HAL_StatusTypeDef Drive_TurnContinuous(float rotation_deg)
     if (drive_set_wheel_speeds(-turn_rpm, turn_rpm) != HAL_OK) {
         drive_command_stop();
         g_continuous_turn_active = 0U;
+        g_state = DRIVE_STATE_ERROR;
+        return HAL_ERROR;
+    }
+    return HAL_OK;
+}
+
+HAL_StatusTypeDef Drive_SpinContinuous(float rpm)
+{
+    float turn_rpm;
+
+    if ((drive_value_is_valid(rpm) == 0U) ||
+        (g_initialized == 0U) ||
+        (Drive_HasValidPose() == 0U) ||
+        (Drive_IsBusy() != 0U)) {
+        return HAL_ERROR;
+    }
+
+    turn_rpm = drive_clampf(rpm,
+                            -DRIVE_MAX_STEERING_RPM,
+                            DRIVE_MAX_STEERING_RPM);
+    if (drive_absf(turn_rpm) < 1.0f) {
+        return HAL_ERROR;
+    }
+
+    g_target_active = 0U;
+    g_continuous_turn_active = 0U;
+    g_line_stage = DRIVE_LINE_STAGE_NONE;
+    g_angle_stage = DRIVE_ANGLE_STAGE_NONE;
+    g_line_y_pending = 0U;
+    g_movement_direction_override = 0;
+    g_drive_fault_flags = DRIVE_FAULT_NONE;
+    /*
+     * 借用连续前进伺服通道：前进速度给 0、纠偏量给轮速，
+     * drive_update_continuous_forward_control() 会算出左右轮 -r/+r，
+     * 也就是原地慢慢转圈，直到调用 Drive_Stop()。
+     */
+    g_continuous_forward_rpm = 0.0f;
+    g_continuous_forward_steer_rpm = turn_rpm;
+    g_continuous_forward_active = 1U;
+    g_state = DRIVE_STATE_MOVING_TO_TARGET;
+
+    if (drive_set_wheel_speeds(-turn_rpm, turn_rpm) != HAL_OK) {
+        drive_command_stop();
+        g_continuous_forward_active = 0U;
         g_state = DRIVE_STATE_ERROR;
         return HAL_ERROR;
     }

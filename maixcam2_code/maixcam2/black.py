@@ -35,7 +35,7 @@ def _cfg(name, default):
 # ============================ 可调参数 ============================
 CAM_W, CAM_H = 640, 480        # 相机画面尺寸
 
-BLACK_LAB = _cfg("BLACK_LAB", (0, 30, -128, 127, 0, 80))
+BLACK_LAB = _cfg("BLACK_LAB", (0, 30, 0, 50, -5, 40))
 BLACK_PIXELS_MIN = _cfg("BLACK_PIXELS_MIN", 120)
 BLACK_NEAR_RED_MARGIN = _cfg("BLACK_NEAR_RED_MARGIN", 0.15)
 RED_LAB = _cfg("RED_LAB", (20, 75, 50, 80, 20, 58))

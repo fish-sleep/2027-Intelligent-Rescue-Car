@@ -5,9 +5,10 @@
     (num,t1,x1,y1,d1,...,tn,xn,yn,dn)\r\n
 
 ``x``、``y`` 是目标中心点的像素坐标,``d`` 是该目标的测距距离(毫米);0 表示未知。
-投放区帧单独使用 ``(t,x,y,line)`` 格式,其中 ``t`` 为:
-红色投放区=1、黑色边界=2、左侧红色=11、右侧红色=12,
-``line`` 同样是标定后的距离(毫米);0 表示未知。
+投放区帧使用两种格式:
+``(t,x,y,line)`` 和左右合并的 ``(11,xL,yL,0,12,xR,yR,0)``;
+``t``:红色投放区=1、黑色边界=2、左侧红色=11、右侧红色=12,
+``line`` 同样是标定后的距离(毫米);0 表示未知。任一侧缺失时输出 ``(0)``。
 """
 
 from __future__ import annotations
@@ -194,21 +195,47 @@ def encode_zone_frame(detection: dict | None, width: int, height: int) -> str:
     )
 
 
-def decode_zone_frame(line: str) -> dict | None:
-    """解码 ``(t,x,y,line)`` 投放区输出,供电脑端串口监视使用。"""
+def encode_zone_sides(left: dict | None, right: dict | None,
+                      width: int, height: int) -> str:
+    """把左右两个投放区编码成 ``(tL,xL,yL,lineL,tR,xR,yR,lineR)``。
+
+    任一侧缺失(或类别非法)时输出 ``(0)``,保证帧格式固定。
+    """
+    if left is None or right is None:
+        return "(0)\r\n"
+    left_zone = build_zone_frame(left, width, height)
+    right_zone = build_zone_frame(right, width, height)
+    if left_zone is None or right_zone is None:
+        return "(0)\r\n"
+    return "({},{},{},{},{},{},{},{})\r\n".format(
+        left_zone["t"], left_zone["x"], left_zone["y"], left_zone["line"],
+        right_zone["t"], right_zone["x"], right_zone["y"], right_zone["line"],
+    )
+
+
+def decode_zone_frame(line: str):
+    """解码投放区输出,供电脑端串口监视使用。
+
+    支持 ``(t,x,y,line)``(返回 dict)和
+    ``(tL,xL,yL,lineL,tR,xR,yR,lineR)``(返回两个 dict 的列表);``(0)`` 返回 None。
+    """
     text = line.strip()
     if text == "(0)":
         return None  # 空帧:画面中没有投放区
     if len(text) < 7 or not text.startswith("(") or not text.endswith(")"):
         raise ValueError("zone frame must be enclosed in parentheses")
     try:
-        zone_t, center_x, center_y, line_distance = [
-            int(value) for value in text[1:-1].split(",")
-        ]
+        values = [int(value) for value in text[1:-1].split(",")]
     except ValueError as error:
         raise ValueError("zone frame contains a non-integer field") from error
-    if zone_t not in ZONE_TYPES:
-        raise ValueError("invalid zone t: {}".format(zone_t))
-    if center_x < 0 or center_y < 0 or line_distance < 0:
-        raise ValueError("zone position and line distance must be non-negative")
-    return {"t": zone_t, "x": center_x, "y": center_y, "line": line_distance}
+    if len(values) not in (4, 8):
+        raise ValueError("zone frame must contain 4 or 8 fields")
+    zones = []
+    for index in range(0, len(values), 4):
+        zone_t, center_x, center_y, line_distance = values[index:index + 4]
+        if zone_t not in ZONE_TYPES:
+            raise ValueError("invalid zone t: {}".format(zone_t))
+        if center_x < 0 or center_y < 0 or line_distance < 0:
+            raise ValueError("zone position and line distance must be non-negative")
+        zones.append({"t": zone_t, "x": center_x, "y": center_y, "line": line_distance})
+    return zones[0] if len(zones) == 1 else zones

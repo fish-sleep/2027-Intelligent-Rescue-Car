@@ -10,12 +10,14 @@ try:
     from . import config
     from . import black
     from .distance import DistanceEstimator
-    from .protocol import CommandParser, CLASS_TYPES, encode_frame, encode_zone_frame
+    from .protocol import (CommandParser, CLASS_TYPES, encode_frame,
+                           encode_zone_frame, encode_zone_sides)
 except ImportError:
     import config
     import black
     from distance import DistanceEstimator
-    from protocol import CommandParser, CLASS_TYPES, encode_frame, encode_zone_frame
+    from protocol import (CommandParser, CLASS_TYPES, encode_frame,
+                          encode_zone_frame, encode_zone_sides)
 
 
 DFL_OUTPUT = "/model.23/dfl/conv/Conv_output_0"  # 边框四方向距离输出的节点名
@@ -24,7 +26,7 @@ STRIDES = (8, 16, 32)  # YOLO11 三个检测头的下采样步长
 MAX_NMS_CANDIDATES = 300  # 进入 NMS 的最大候选框数,控制计算量
 MODE_TARGET = 1  # 模式 1:目标(物资/伤员/危险品)检测
 MODE_ZONE = 2  # 模式 2:红色投放区(t=1) + 黑色边界(t=2);收到 B 后改为左=11/右=12
-START_IN_ZONE_MODE = 0  # 开机是否直接进入模式 2(1=开机就红/黑识别,0=先停在模式 1)
+START_IN_ZONE_MODE = 1  # 开机是否直接进入模式 2(1=开机就红/黑识别,0=先停在模式 1)
 
 
 class Detection:
@@ -287,10 +289,9 @@ def detect_zone(frame, width, height, black_filter, left_filter, right_filter):
     """场地模式:用黑色分界线把红垫分成左右两块,只上报左右红块中心。
 
     流程:先由红垫门限确认黑线(black.detect_black 要求黑块在红块附近),
-    黑线确认后把红色按黑色中心 x 分成左右两块(merge=False 防合并):
-    左红 -> (11,x,y,0),右红 -> (12,x,y,0)。
-    红色(1)/黑色(2)只作内部标记,不再发送;没有黑线或没有红块 -> (0)。
-    帧格式仍是 (t,x,y,line) 四个字段。
+    黑线确认后把红色按黑色中心 x 分成左右两块(merge=False 防合并),
+    左右一起发:(11,lx,ly,0,12,rx,ry,0);任一侧缺失或没黑线 -> (0)。
+    红色(1)/黑色(2)只作内部标记,不再发送。
     """
     now = time.monotonic()
 
@@ -332,21 +333,17 @@ def detect_zone(frame, width, height, black_filter, left_filter, right_filter):
         frame.draw_rect(int(tx + tw / 2) - 5, int(ty + th / 2) - 5, 10, 10,
                         color=image.Color.from_rgb(255, 255, 0), thickness=2)
 
-    # ---- 只发 11 / 12;没有则 (0) ----
-    parts = []
-    if left_tracked is not None:
-        lx, ly, lw, lh = left_tracked
-        parts.append(encode_zone_frame(
-            {"class_id": 2, "x": lx, "y": ly, "w": lw, "h": lh, "line": 0},
-            width, height))
-    if right_tracked is not None:
-        rx, ry, rw, rh = right_tracked
-        parts.append(encode_zone_frame(
-            {"class_id": 3, "x": rx, "y": ry, "w": rw, "h": rh, "line": 0},
-            width, height))
-    if not parts:
+    # ---- 左右一起发:(11,lx,ly,0,12,rx,ry,0);任一侧缺失则 (0) ----
+    if left_tracked is None or right_tracked is None:
         return encode_zone_frame(None, width, height)
-    return "".join(parts)
+    lx, ly, lw, lh = left_tracked
+    rx, ry, rw, rh = right_tracked
+    return encode_zone_sides(
+        {"class_id": 2, "x": lx, "y": ly, "w": lw, "h": lh, "line": 0},
+        {"class_id": 3, "x": rx, "y": ry, "w": rw, "h": rh, "line": 0},
+        width,
+        height,
+    )
 
 
 def main():

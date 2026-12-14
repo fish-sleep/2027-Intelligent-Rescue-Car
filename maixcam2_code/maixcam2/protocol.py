@@ -26,8 +26,7 @@ CLASS_NAMES = (
 CLASS_TYPES = (1, 3, 2, 4)
 TYPE_TO_NAME = dict(zip(CLASS_TYPES, CLASS_NAMES))  # 类型编号 -> 类别名,供解码校验
 ZONE_TYPES = (1, 2, 11, 12)  # 红色投放区=1, 黑色边界=2, 左侧红色=11, 右侧红色=12
-SIDE_COMMAND = b"B"  # 左右红块模式切换命令(待定,后期改这里即可)
-MODE_COMMANDS = (b"WULIAO", b"CHANGDI", SIDE_COMMAND)  # 上位机下发的模式切换命令
+MODE_COMMANDS = (b"WULIAO", b"CHANGDI")  # 上位机下发的模式切换命令
 TARGET_FIELDS = 4  # 每个目标占 类型,x,y,测距 共四个字段
 
 

@@ -25,7 +25,7 @@
 #define DRIVE_POSITION_TOLERANCE_MM         (20.0f)
 #define DRIVE_PATH_ALIGN_TOLERANCE_DEG      (5.0f)
 /* 航向 PD 的死区：1° 内认为已对准（原 2°，收紧后摆放/抓取的航向更准）。 */
-#define DRIVE_FINAL_HEADING_TOLERANCE_DEG   (1.0f)
+#define DRIVE_FINAL_HEADING_TOLERANCE_DEG   (2.0f)
 #define DRIVE_REALIGN_THRESHOLD_DEG         (35.0f)
 #define DRIVE_DIRECTION_COMPONENT_EPSILON   (0.0001f)
 

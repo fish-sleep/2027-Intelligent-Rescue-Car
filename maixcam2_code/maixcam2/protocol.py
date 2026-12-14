@@ -5,8 +5,9 @@
     (num,t1,x1,y1,d1,...,tn,xn,yn,dn)\r\n
 
 ``x``、``y`` 是目标中心点的像素坐标,``d`` 是该目标的测距距离(毫米);0 表示未知。
-投放区帧单独使用 ``(t,x,y,line)`` 格式,其中 ``t`` 为 purple_zone=1(紫色投放区)
-或 black_boundary=2(黑色边界),``line`` 同样是标定后的距离(毫米);0 表示未知。
+投放区帧单独使用 ``(t,x,y,line)`` 格式,其中 ``t`` 为:
+红色投放区=1、黑色边界=2、左侧红色=11、右侧红色=12,
+``line`` 同样是标定后的距离(毫米);0 表示未知。
 """
 
 from __future__ import annotations
@@ -24,8 +25,9 @@ CLASS_NAMES = (
 # 这里把模型类别索引映射为串口协议约定的目标类型编号。
 CLASS_TYPES = (1, 3, 2, 4)
 TYPE_TO_NAME = dict(zip(CLASS_TYPES, CLASS_NAMES))  # 类型编号 -> 类别名,供解码校验
-ZONE_TYPES = (1, 2)  # purple_zone=1, black_boundary=2(投放区类型编号)
-MODE_COMMANDS = (b"WULIAO", b"CHANGDI")  # 上位机下发的模式切换命令
+ZONE_TYPES = (1, 2, 11, 12)  # 红色投放区=1, 黑色边界=2, 左侧红色=11, 右侧红色=12
+SIDE_COMMAND = b"B"  # 左右红块模式切换命令(待定,后期改这里即可)
+MODE_COMMANDS = (b"WULIAO", b"CHANGDI", SIDE_COMMAND)  # 上位机下发的模式切换命令
 TARGET_FIELDS = 4  # 每个目标占 类型,x,y,测距 共四个字段
 
 

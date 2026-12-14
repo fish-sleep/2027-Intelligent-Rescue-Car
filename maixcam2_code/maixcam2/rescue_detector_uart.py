@@ -10,12 +10,12 @@ try:
     from . import config
     from . import black
     from .distance import DistanceEstimator
-    from .protocol import CommandParser, CLASS_TYPES, encode_frame, encode_zone_frame
+    from .protocol import CommandParser, CLASS_TYPES, SIDE_COMMAND, encode_frame, encode_zone_frame
 except ImportError:
     import config
     import black
     from distance import DistanceEstimator
-    from protocol import CommandParser, CLASS_TYPES, encode_frame, encode_zone_frame
+    from protocol import CommandParser, CLASS_TYPES, SIDE_COMMAND, encode_frame, encode_zone_frame
 
 
 DFL_OUTPUT = "/model.23/dfl/conv/Conv_output_0"  # 边框四方向距离输出的节点名
@@ -23,7 +23,7 @@ SCORE_OUTPUT = "/model.23/Sigmoid_output_0"  # 各 anchor 类别得分输出的�
 STRIDES = (8, 16, 32)  # YOLO11 三个检测头的下采样步长
 MAX_NMS_CANDIDATES = 300  # 进入 NMS 的最大候选框数,控制计算量
 MODE_TARGET = 1  # 模式 1:目标(物资/伤员/危险品)检测
-MODE_ZONE = 2  # 模式 2:红色投放区(t=1) + 黑色边界(t=2,复用 black.py),不用模型
+MODE_ZONE = 2  # 模式 2:红色投放区(t=1) + 黑色边界(t=2);收到 B 后改为左=11/右=12
 START_IN_ZONE_MODE = 0  # 开机是否直接进入模式 2(1=开机就红/黑识别,0=先停在模式 1)
 
 
@@ -283,12 +283,18 @@ def detect_targets(detector, frame, distance_estimator):
     return encode_frame(detections, detector.input_width(), detector.input_height())
 
 
-def detect_zone(frame, width, height, zone_filter, black_filter):
-    """投放区模式:红色(t=1)用本文件阈值识别,黑色(t=2)调用 black.detect_black。
+def detect_zone(frame, width, height, zone_filter, black_filter,
+                left_filter, right_filter, split_sides=False):
+    """投放区模式(模式 2)。
 
-    输出优先级:红黑都识别到 -> 只发黑色中心;只有红 -> 发红中心;都没有 -> (0)。
-    line 暂固定 0(未标定),下位机场地图只用 x/y。
+    默认:黑色(t=2)优先,其次红色(t=1),都没有发 (0)。
+    split_sides=True(收到 "B" 之后):改为以黑色中心为界,发左红(t=11)/右红(t=12)。
+    帧格式始终是 (t,x,y,line) 四个字段。
     """
+    if split_sides:
+        return detect_zone_side(frame, width, height,
+                                black_filter, left_filter, right_filter)
+
     now = time.monotonic()
 
     # ---- 黑色边界:先跑,必须在画任何叠加框之前,避免框线像素污染色块判定 ----
@@ -330,6 +336,68 @@ def detect_zone(frame, width, height, zone_filter, black_filter):
     return encode_zone_frame(detection, width, height)
 
 
+def detect_zone_side(frame, width, height, black_filter, left_filter, right_filter):
+    """模式 3(收到 "B" 后进入):以黑色中心为分界,分别上报左右红色。
+
+    左红 -> (11,x,y,0),右红 -> (12,x,y,0);哪一侧认到就发哪一侧,都没有发 (0)。
+    帧格式仍是 (t,x,y,line) 四个字段,没有改协议。
+    """
+    now = time.monotonic()
+
+    black_tracked = black.detect_black(frame, width, height, black_filter, now)
+
+    # merge=False:红块不合并,靠黑线分成左右
+    red_blobs = black.collect_blobs(frame, config.RED_LAB, config.RED_PIXELS_MIN,
+                                    width, height, merge=False)
+    left_blob = right_blob = None
+    if black_tracked is not None:
+        bx, by, bw, bh = black_tracked
+        line_x = bx + bw / 2.0
+        for blob in red_blobs:
+            if blob.cxf() < line_x:  # 质心在黑线左边
+                if left_blob is None or blob.pixels() > left_blob.pixels():
+                    left_blob = blob
+            else:
+                if right_blob is None or blob.pixels() > right_blob.pixels():
+                    right_blob = blob
+
+    left_tracked = left_filter.update(left_blob, now)
+    right_tracked = right_filter.update(right_blob, now)
+
+    # ---- 画图:原始红块细框 + L/R 跟踪框 ----
+    for blob in red_blobs:
+        frame.draw_rect(blob.x(), blob.y(), blob.w(), blob.h(),
+                        color=image.Color.from_rgb(255, 0, 0), thickness=1)
+    items = ((left_tracked, (0, 120, 255), "L"),
+             (right_tracked, (0, 220, 220), "R"))
+    for item, color, tag in items:
+        if item is None:
+            continue
+        tx, ty, tw, th = item
+        frame.draw_rect(tx, ty, tw, th, color=image.Color.from_rgb(*color), thickness=3)
+        frame.draw_string(tx, max(0, ty - 18),
+                          "{} {}x{}".format(tag, tw, th),
+                          color=image.Color.from_rgb(*color))
+        frame.draw_rect(int(tx + tw / 2) - 5, int(ty + th / 2) - 5, 10, 10,
+                        color=image.Color.from_rgb(255, 255, 0), thickness=2)
+
+    # ---- 组装串口帧:左=11,右=12;帧格式不变 ----
+    parts = []
+    if left_tracked is not None:
+        lx, ly, lw, lh = left_tracked
+        parts.append(encode_zone_frame(
+            {"class_id": 2, "x": lx, "y": ly, "w": lw, "h": lh, "line": 0},
+            width, height))
+    if right_tracked is not None:
+        rx, ry, rw, rh = right_tracked
+        parts.append(encode_zone_frame(
+            {"class_id": 3, "x": rx, "y": ry, "w": rw, "h": rh, "line": 0},
+            width, height))
+    if not parts:
+        return encode_zone_frame(None, width, height)
+    return "".join(parts)
+
+
 def main():
     """主流程:加载模型、初始化串口/相机,循环检测并每帧发送一帧 ASCII 数据。"""
     target_detector = RawYOLO11Detector(config.TARGET_MODEL_PATH)  # 目标检测模型
@@ -361,19 +429,41 @@ def main():
         config.UART_BAUD, config.UART_TX_PIN, config.UART_RX_PIN
     ))
     last_log_time = 0.0  # 用于限制打印频率:每秒最多输出一条帧数据
-    zone_filter = black.ZoneFilter()  # 模式 2 多色投放区时间滤波器(实现在 black.py)
+    zone_filter = black.ZoneFilter()  # 模式 2 单块红(无黑线时)的时间滤波器
     black_filter = black.BlackFilter()  # 模式 2 黑色时间滤波器(复用 black.py)
+    left_filter = black.BlackFilter()  # 黑线左侧红色
+    right_filter = black.BlackFilter()  # 黑线右侧红色
+    zone_split = False  # 模式 2 内:收到 B 之后改为报左右红(11/12)
 
     while not app.need_exit():
         # 解析串口收到的模式切换命令
         for command in command_parser.feed(serial.read()):
             if command == "WULIAO":
                 mode = MODE_TARGET
+                zone_split = False
+                zone_filter.reset()
+                black_filter.reset()
+                left_filter.reset()
+                right_filter.reset()
                 print("MODE 1 TARGET")
             elif command == "CHANGDI":
-                # 模式 2 走红色阈值,不需要加载任何模型
+                # 模式 2 走颜色阈值,不需要加载任何模型
                 mode = MODE_ZONE
+                zone_split = False
+                zone_filter.reset()
+                black_filter.reset()
+                left_filter.reset()
+                right_filter.reset()
                 print("MODE 2 RED/BLACK BLOB")
+            elif command == SIDE_COMMAND.decode():
+                # 车在黑色区域停稳后,下位机发 B:仍在模式 2,改为区分左/右红块(11/12)
+                mode = MODE_ZONE
+                zone_split = True
+                zone_filter.reset()
+                black_filter.reset()
+                left_filter.reset()
+                right_filter.reset()
+                print("MODE 2 SIDE RED (L=11 R=12)")
 
         frame = cam.read()
         # 按当前模式推理,生成要发送的 ASCII 帧
@@ -386,6 +476,9 @@ def main():
                 target_detector.input_height(),
                 zone_filter,
                 black_filter,
+                left_filter,
+                right_filter,
+                zone_split,
             )
         draw_mode_indicator(frame, mode)  # 左上角叠加当前模式编号
         serial.write(payload.encode("ascii"))  # 每帧通过串口发送一次

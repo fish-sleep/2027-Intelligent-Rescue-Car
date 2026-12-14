@@ -25,8 +25,8 @@ EXPECTED_LABELS = (
 )
 
 # 模式 2(投放区):不用模型,直接按 LAB 阈值找红色色块。
-# 阈值取自 MaixPy 色块识别界面的红色档:L 0-80、A 40-80、B 10-80。
-RED_LAB = (0, 80, 40, 80, 10, 80)  # 红色 LAB 阈值 (Lmin,Lmax,Amin,Amax,Bmin,Bmax)
+# 实测红垫 L 39~47、a 55~68、b 27~42;b 上限 58 用于把橙色物料(b 64~79)排除。
+RED_LAB = (20, 75, 50, 80, 20, 58)  # 红色 LAB 阈值 (Lmin,Lmax,Amin,Amax,Bmin,Bmax)
 RED_PIXELS_MIN = 300  # 红块至少这么多像素才算数,滤掉噪点
 
 # 模式 2 里的黑色识别(和红色并列,上报 t=2)。

@@ -38,7 +38,7 @@ CAM_W, CAM_H = 640, 480        # 相机画面尺寸
 BLACK_LAB = _cfg("BLACK_LAB", (0, 30, -128, 127, 0, 80))
 BLACK_PIXELS_MIN = _cfg("BLACK_PIXELS_MIN", 120)
 BLACK_NEAR_RED_MARGIN = _cfg("BLACK_NEAR_RED_MARGIN", 0.15)
-RED_LAB = _cfg("RED_LAB", (0, 80, 40, 80, 10, 80))
+RED_LAB = _cfg("RED_LAB", (20, 75, 50, 80, 20, 58))
 RED_PIXELS_MIN = _cfg("RED_PIXELS_MIN", 300)
 
 ZONE_MIN_FILL = _cfg("ZONE_MIN_FILL", 0.30)
@@ -67,10 +67,10 @@ def blob_ok(blob, min_pixels, width, height, min_fill=None):
     return True
 
 
-def collect_blobs(frame, lab, min_pixels, width, height, min_fill=None):
-    """按阈值找块并做空间滤波。"""
+def collect_blobs(frame, lab, min_pixels, width, height, min_fill=None, merge=True):
+    """按阈值找块并做空间滤波。merge=False 时不合并相邻块(拆左右红块用)。"""
     blobs = frame.find_blobs([lab], roi=[0, 0, width, height],
-                             pixels_threshold=min_pixels, merge=True)
+                             pixels_threshold=min_pixels, merge=merge)
     return [b for b in blobs if blob_ok(b, min_pixels, width, height, min_fill)]
 
 

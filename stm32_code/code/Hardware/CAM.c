@@ -87,14 +87,29 @@ static uint8_t cam_frame_is_valid(void)
             return (uint8_t)(g_parsing_values[0] ==
                              (int32_t)CAM_COLOR_NONE);
         }
-        if (g_parsing_count != 4U) return 0U;
-        if ((g_parsing_values[0] != (int32_t)CAM_COLOR_RED) &&
-            (g_parsing_values[0] != (int32_t)CAM_COLOR_BLUE)) {
-            return 0U;
+        /*
+         * 场地模式两种帧：
+         *   旧 4 字段 (t,x,y,line)，t=1 红垫 / 2 黑线；
+         *   新 8 字段 (11,xL,yL,0,12,xR,yR,0)，左右投放区同帧。
+         */
+        if ((g_parsing_count != 4U) && (g_parsing_count != 8U)) return 0U;
+        for (index = 0U; index < g_parsing_count; index += 4U) {
+            switch (g_parsing_values[index]) {
+                case (int32_t)CAM_COLOR_RED:
+                case (int32_t)CAM_COLOR_BLUE:
+                case (int32_t)CAM_COLOR_ZONE1:
+                case (int32_t)CAM_COLOR_ZONE2:
+                    break;
+                default:
+                    return 0U;
+            }
+            if ((g_parsing_values[index + 1U] < 0) ||
+                (g_parsing_values[index + 2U] < 0) ||
+                (g_parsing_values[index + 3U] < 0)) {
+                return 0U;
+            }
         }
-        return (uint8_t)((g_parsing_values[1] >= 0) &&
-                         (g_parsing_values[2] >= 0) &&
-                         (g_parsing_values[3] >= 0));
+        return 1U;
     }
 
     if (CAM_ModeFlag == CAM_MODE_FLAG_FIELD_LIST) {
@@ -109,7 +124,7 @@ static uint8_t cam_frame_is_valid(void)
                                CAM_FIELD_VALUES_PER_TARGET;
         if ((uint32_t)g_parsing_count != expected_value_count) return 0U;
 
-        /* 场地模式：1 为紫色场地，2 为黑色分界线，坐标在 640×480 内。 */
+        /* 场地列表帧：1 为红色投放区，2 为黑色分界线，坐标在 640×480 内。 */
         for (index = 1U; index < g_parsing_count;
              index += CAM_FIELD_VALUES_PER_TARGET) {
             if ((g_parsing_values[index] < 1) ||
@@ -415,6 +430,44 @@ uint8_t CAM_GetColorTarget(CAM_ColorTarget *target)
     }
     if (primask == 0U) __enable_irq();
     return valid;
+}
+
+uint8_t CAM_GetColorTargets(CAM_ColorTarget *targets, uint8_t capacity)
+{
+    uint32_t primask;
+    uint32_t frame_sequence;
+    uint16_t value_count;
+    uint16_t offset;
+    uint8_t count;
+    int32_t value_t;
+
+    if ((targets == NULL) || (capacity == 0U)) return 0U;
+
+    count = 0U;
+    primask = __get_PRIMASK();
+    __disable_irq();
+    frame_sequence = CAM_FrameSequence;
+    value_count = CAM_DataCount;
+    if ((CAM_ModeFlag == CAM_MODE_FLAG_FIELD) &&
+        (frame_sequence != 0U) &&
+        ((value_count == 4U) || (value_count == 8U))) {
+        for (offset = 0U; offset < value_count; offset += 4U) {
+            value_t = CAM_Data[offset];
+            if ((value_t != (int32_t)CAM_COLOR_ZONE1) &&
+                (value_t != (int32_t)CAM_COLOR_ZONE2)) {
+                continue;
+            }
+            if (count >= capacity) break;
+            targets[count].color = (uint8_t)value_t;
+            targets[count].x = CAM_Data[offset + 1U];
+            targets[count].y = CAM_Data[offset + 2U];
+            targets[count].line_mm = CAM_Data[offset + 3U];
+            targets[count].frame_sequence = frame_sequence;
+            count++;
+        }
+    }
+    if (primask == 0U) __enable_irq();
+    return count;
 }
 
 void CAM_UART_RxEventCallback(UART_HandleTypeDef *huart, uint16_t size)

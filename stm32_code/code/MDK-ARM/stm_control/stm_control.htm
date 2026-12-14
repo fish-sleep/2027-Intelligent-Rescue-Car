@@ -3,9 +3,9 @@
 <title>Static Call Graph - [stm_control\stm_control.axf]</title></head>
 <body><HR>
 <H1>Static Call Graph for image stm_control\stm_control.axf</H1><HR>
-<BR><P>#&#060CALLGRAPH&#062# ARM Linker, 6220000: Last Updated: Mon Dec 14 15:08:21 2026
+<BR><P>#&#060CALLGRAPH&#062# ARM Linker, 6220000: Last Updated: Mon Dec 14 21:46:41 2026
 <BR><P>
-<H3>Maximum Stack Usage =        612 bytes + Unknown(Cycles, Untraceable Function Pointers)</H3><H3>
+<H3>Maximum Stack Usage =        636 bytes + Unknown(Cycles, Untraceable Function Pointers)</H3><H3>
 Call chain for Maximum Stack Depth:</H3>
 main &rArr; MEMU_Run &rArr; MEMU_AdjustSecondaryTargetGroup &rArr; MEMU_MoveBackward &rArr; Drive_GoTo_Angle &rArr; __hardfp_sinf &rArr; __mathlib_rredf2
 <P>
@@ -454,11 +454,13 @@ Global Symbols
 </UL>
 <BR>[Address Reference Count : 1]<UL><LI> startup_stm32f407xx.o(RESET)
 </UL>
-<P><STRONG><a name="[c6]"></a>CAM_GetColorTarget</STRONG> (Thumb, 142 bytes, Stack size 0 bytes, cam.o(.text.CAM_GetColorTarget))
-<BR><BR>[Called By]<UL><LI><a href="#[c4]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_Run
+<P><STRONG><a name="[c5]"></a>CAM_GetColorTargets</STRONG> (Thumb, 162 bytes, Stack size 24 bytes, cam.o(.text.CAM_GetColorTargets))
+<BR><BR>[Stack]<UL><LI>Max Depth = 24<LI>Call Chain = CAM_GetColorTargets
+</UL>
+<BR>[Called By]<UL><LI><a href="#[c4]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_Run
 </UL>
 
-<P><STRONG><a name="[c7]"></a>CAM_GetTargets</STRONG> (Thumb, 278 bytes, Stack size 32 bytes, cam.o(.text.CAM_GetTargets))
+<P><STRONG><a name="[c6]"></a>CAM_GetTargets</STRONG> (Thumb, 278 bytes, Stack size 32 bytes, cam.o(.text.CAM_GetTargets))
 <BR><BR>[Stack]<UL><LI>Max Depth = 32<LI>Call Chain = CAM_GetTargets
 </UL>
 <BR>[Called By]<UL><LI><a href="#[c4]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_Run
@@ -497,7 +499,7 @@ Global Symbols
 <BR>[Called By]<UL><LI><a href="#[aa]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;HAL_UART_ErrorCallback
 </UL>
 
-<P><STRONG><a name="[75]"></a>CAM_UART_RxEventCallback</STRONG> (Thumb, 986 bytes, Stack size 56 bytes, cam.o(.text.CAM_UART_RxEventCallback))
+<P><STRONG><a name="[75]"></a>CAM_UART_RxEventCallback</STRONG> (Thumb, 1002 bytes, Stack size 56 bytes, cam.o(.text.CAM_UART_RxEventCallback))
 <BR><BR>[Stack]<UL><LI>Max Depth = 96<LI>Call Chain = CAM_UART_RxEventCallback &rArr; HAL_UARTEx_ReceiveToIdle_DMA &rArr; HAL_DMA_Start_IT
 </UL>
 <BR>[Calls]<UL><LI><a href="#[6f]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;HAL_UARTEx_ReceiveToIdle_DMA
@@ -641,7 +643,7 @@ Global Symbols
 <LI><a href="#[bc]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_MoveBackward
 </UL>
 
-<P><STRONG><a name="[c5]"></a>Drive_GetState</STRONG> (Thumb, 12 bytes, Stack size 0 bytes, car_drive.o(.text.Drive_GetState))
+<P><STRONG><a name="[c7]"></a>Drive_GetState</STRONG> (Thumb, 12 bytes, Stack size 0 bytes, car_drive.o(.text.Drive_GetState))
 <BR><BR>[Called By]<UL><LI><a href="#[5b]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;main
 <LI><a href="#[c4]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_Run
 </UL>
@@ -1176,7 +1178,7 @@ Global Symbols
 </UL>
 <BR>[Address Reference Count : 1]<UL><LI> startup_stm32f407xx.o(RESET)
 </UL>
-<P><STRONG><a name="[c1]"></a>MEMU_Init</STRONG> (Thumb, 148 bytes, Stack size 16 bytes, menu.o(.text.MEMU_Init))
+<P><STRONG><a name="[c1]"></a>MEMU_Init</STRONG> (Thumb, 160 bytes, Stack size 16 bytes, menu.o(.text.MEMU_Init))
 <BR><BR>[Stack]<UL><LI>Max Depth = 72<LI>Call Chain = MEMU_Init &rArr; Drive_Stop &rArr; HAL_UART_Transmit
 </UL>
 <BR>[Calls]<UL><LI><a href="#[c3]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;CAM_SetReceiveMode
@@ -1187,8 +1189,8 @@ Global Symbols
 <BR>[Called By]<UL><LI><a href="#[5b]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;main
 </UL>
 
-<P><STRONG><a name="[c4]"></a>MEMU_Run</STRONG> (Thumb, 5044 bytes, Stack size 240 bytes, menu.o(.text.MEMU_Run))
-<BR><BR>[Stack]<UL><LI>Max Depth = 492<LI>Call Chain = MEMU_Run &rArr; MEMU_AdjustSecondaryTargetGroup &rArr; MEMU_MoveBackward &rArr; Drive_GoTo_Angle &rArr; __hardfp_sinf &rArr; __mathlib_rredf2
+<P><STRONG><a name="[c4]"></a>MEMU_Run</STRONG> (Thumb, 5216 bytes, Stack size 264 bytes, menu.o(.text.MEMU_Run))
+<BR><BR>[Stack]<UL><LI>Max Depth = 516<LI>Call Chain = MEMU_Run &rArr; MEMU_AdjustSecondaryTargetGroup &rArr; MEMU_MoveBackward &rArr; Drive_GoTo_Angle &rArr; __hardfp_sinf &rArr; __mathlib_rredf2
 </UL>
 <BR>[Calls]<UL><LI><a href="#[7e]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Drive_ForwardSteer
 <LI><a href="#[8a]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Drive_SpinContinuous
@@ -1198,9 +1200,9 @@ Global Symbols
 <LI><a href="#[96]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Go_mm
 <LI><a href="#[c9]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Servo_SetAngle
 <LI><a href="#[c8]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Drive_IsBusy
-<LI><a href="#[c7]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;CAM_GetTargets
-<LI><a href="#[c6]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;CAM_GetColorTarget
-<LI><a href="#[c5]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Drive_GetState
+<LI><a href="#[c7]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Drive_GetState
+<LI><a href="#[c6]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;CAM_GetTargets
+<LI><a href="#[c5]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;CAM_GetColorTargets
 <LI><a href="#[87]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;HAL_GetTick
 <LI><a href="#[c3]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;CAM_SetReceiveMode
 <LI><a href="#[8c]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Drive_Stop
@@ -1411,7 +1413,7 @@ Global Symbols
 <BR>[Address Reference Count : 1]<UL><LI> startup_stm32f407xx.o(RESET)
 </UL>
 <P><STRONG><a name="[5b]"></a>main</STRONG> (Thumb, 3200 bytes, Stack size 120 bytes, main.o(.text.main))
-<BR><BR>[Stack]<UL><LI>Max Depth = 612<LI>Call Chain = main &rArr; MEMU_Run &rArr; MEMU_AdjustSecondaryTargetGroup &rArr; MEMU_MoveBackward &rArr; Drive_GoTo_Angle &rArr; __hardfp_sinf &rArr; __mathlib_rredf2
+<BR><BR>[Stack]<UL><LI>Max Depth = 636<LI>Call Chain = main &rArr; MEMU_Run &rArr; MEMU_AdjustSecondaryTargetGroup &rArr; MEMU_MoveBackward &rArr; Drive_GoTo_Angle &rArr; __hardfp_sinf &rArr; __mathlib_rredf2
 </UL>
 <BR>[Calls]<UL><LI><a href="#[d2]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MX_TIM3_Init
 <LI><a href="#[cd]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MX_TIM1_Init
@@ -1440,7 +1442,7 @@ Global Symbols
 <LI><a href="#[80]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Drive_GoTo_Angle
 <LI><a href="#[bb]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Drive_GetPose
 <LI><a href="#[c9]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Servo_SetAngle
-<LI><a href="#[c5]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Drive_GetState
+<LI><a href="#[c7]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Drive_GetState
 <LI><a href="#[87]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;HAL_GetTick
 <LI><a href="#[c4]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_Run
 <LI><a href="#[8c]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Drive_Stop
@@ -1543,7 +1545,7 @@ Local Symbols
 <LI><a href="#[b9]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_AdjustSecondaryTargetGroup
 </UL>
 
-<P><STRONG><a name="[c0]"></a>MEMU_BeginDistanceSampling</STRONG> (Thumb, 66 bytes, Stack size 8 bytes, menu.o(.text.MEMU_BeginDistanceSampling))
+<P><STRONG><a name="[c0]"></a>MEMU_BeginDistanceSampling</STRONG> (Thumb, 72 bytes, Stack size 8 bytes, menu.o(.text.MEMU_BeginDistanceSampling))
 <BR><BR>[Stack]<UL><LI>Max Depth = 64<LI>Call Chain = MEMU_BeginDistanceSampling &rArr; Drive_Stop &rArr; HAL_UART_Transmit
 </UL>
 <BR>[Calls]<UL><LI><a href="#[8c]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Drive_Stop
@@ -1569,7 +1571,7 @@ Local Symbols
 <BR>[Called By]<UL><LI><a href="#[c4]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_Run
 </UL>
 
-<P><STRONG><a name="[be]"></a>MEMU_AverageTrimmedDistance</STRONG> (Thumb, 308 bytes, Stack size 40 bytes, menu.o(.text.MEMU_AverageTrimmedDistance))
+<P><STRONG><a name="[be]"></a>MEMU_AverageTrimmedDistance</STRONG> (Thumb, 312 bytes, Stack size 40 bytes, menu.o(.text.MEMU_AverageTrimmedDistance))
 <BR><BR>[Stack]<UL><LI>Max Depth = 40<LI>Call Chain = MEMU_AverageTrimmedDistance
 </UL>
 <BR>[Calls]<UL><LI><a href="#[bf]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;__aeabi_memcpy4
@@ -1577,7 +1579,7 @@ Local Symbols
 <BR>[Called By]<UL><LI><a href="#[c4]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_Run
 </UL>
 
-<P><STRONG><a name="[b9]"></a>MEMU_AdjustSecondaryTargetGroup</STRONG> (Thumb, 844 bytes, Stack size 80 bytes, menu.o(.text.MEMU_AdjustSecondaryTargetGroup))
+<P><STRONG><a name="[b9]"></a>MEMU_AdjustSecondaryTargetGroup</STRONG> (Thumb, 856 bytes, Stack size 80 bytes, menu.o(.text.MEMU_AdjustSecondaryTargetGroup))
 <BR><BR>[Stack]<UL><LI>Max Depth = 252<LI>Call Chain = MEMU_AdjustSecondaryTargetGroup &rArr; MEMU_MoveBackward &rArr; Drive_GoTo_Angle &rArr; __hardfp_sinf &rArr; __mathlib_rredf2
 </UL>
 <BR>[Calls]<UL><LI><a href="#[95]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Go_Line_mm
@@ -1599,7 +1601,7 @@ Local Symbols
 <BR>[Called By]<UL><LI><a href="#[c4]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_Run
 </UL>
 
-<P><STRONG><a name="[bd]"></a>MEMU_AdjustToGreenTarget</STRONG> (Thumb, 428 bytes, Stack size 24 bytes, menu.o(.text.MEMU_AdjustToGreenTarget))
+<P><STRONG><a name="[bd]"></a>MEMU_AdjustToGreenTarget</STRONG> (Thumb, 436 bytes, Stack size 24 bytes, menu.o(.text.MEMU_AdjustToGreenTarget))
 <BR><BR>[Stack]<UL><LI>Max Depth = 140<LI>Call Chain = MEMU_AdjustToGreenTarget &rArr; Go_mm &rArr; __hardfp_sinf &rArr; __mathlib_rredf2
 </UL>
 <BR>[Calls]<UL><LI><a href="#[bb]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Drive_GetPose

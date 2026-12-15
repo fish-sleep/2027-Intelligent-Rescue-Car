@@ -84,6 +84,18 @@ void Error_Handler(void);
 
 /* USER CODE BEGIN Private defines */
 
+/*
+ * ================= 舵机角度调试区 =================
+ * 摄像头俯仰舵机（通道 1）的角度。与 main.c 里的 MAIN_CENTER_FRAME_*（机械框）
+ * 同一类参数，调试时改这里即可；Menu.c 和 main.c 都用这些宏。
+ * 注意：放在 main.c 里的 #define 其他 .c 文件看不到，所以统一定义到 main.h。
+ */
+#define MAIN_CAMERA_Y_SERVO_INDEX          (1U)
+#define MAIN_CAMERA_Y_SEARCH_DEG           (70.0f)  /* 搜索/正常行驶的抬头角度 */
+#define MAIN_CAMERA_Y_INSPECTION_DEG       (45.0f)  /* 低头复检角度 */
+#define MAIN_CAMERA_Y_FIELD_DEG            (70.0f)  /* 场地模式俯仰角度 */
+#define MAIN_CAMERA_Y_SMASH_DEG            (60.0f)  /* 成簇撞散的低头角度 */
+
 /* USER CODE END Private defines */
 
 #ifdef __cplusplus

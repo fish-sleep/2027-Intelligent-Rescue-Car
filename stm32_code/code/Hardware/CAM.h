@@ -33,6 +33,9 @@ typedef enum {
 #define CAM_COLOR_NONE                  (0U)
 #define CAM_COLOR_RED                   (1U)
 #define CAM_COLOR_BLUE                  (2U)
+/* 场地模式左右投放区（被黑线分开）：11=左侧区域1，12=右侧区域2。 */
+#define CAM_COLOR_ZONE1                 (11U)
+#define CAM_COLOR_ZONE2                 (12U)
 #define CAM_MODE_FLAG_TARGET            (0U)
 #define CAM_MODE_FLAG_FIELD             (1U)
 #define CAM_MODE_FLAG_FIELD_LIST        (2U)
@@ -66,7 +69,7 @@ uint8_t CAM_FindTarget(uint8_t target_type, CAM_Target *target);
 
 /**
  * 复制最新一帧的全部目标，返回实际复制数量。
- * 目标模式使用绿/橙/黑/蓝类型；场地模式使用紫色/黑线类型。
+ * 目标模式使用绿/橙/黑/蓝类型；场地模式使用投放区(红 11/12、旧 1/2)类型。
  * capacity 最大可传 CAM_MAX_TARGET_COUNT，场地模式实际最多返回 2 个。
  */
 uint8_t CAM_GetTargets(CAM_Target *targets, uint8_t capacity);
@@ -76,6 +79,13 @@ void CAM_SetReceiveMode(CAM_ReceiveMode mode);
 
 /** 读取旧版颜色模式最新帧；(0) 也属于有效帧并返回 CAM_COLOR_NONE。 */
 uint8_t CAM_GetColorTarget(CAM_ColorTarget *target);
+
+/**
+ * 读取场地模式最新帧里的投放区目标（t=11 / t=12，一帧可能同时有两块），
+ * 返回实际填充的目标个数；空帧 (0) 或不是场地区域帧时返回 0。
+ * capacity 传 CAM_MAX_FIELD_TARGET_COUNT 即可。
+ */
+uint8_t CAM_GetColorTargets(CAM_ColorTarget *targets, uint8_t capacity);
 
 /** 通过 USART3 向摄像头发送一段原始 ASCII 命令，不自动添加换行。 */
 HAL_StatusTypeDef CAM_SendCommand(const char *command);

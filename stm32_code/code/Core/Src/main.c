@@ -50,7 +50,11 @@
 #define MAIN_CENTER_FRAME_OPEN_DEG  (0.0f)      /* 机械框抬起 */
 #define MAIN_CENTER_FRAME_RETURN_DEG (55.0f)    /* 机械框放下/闭合 */
 #define MAIN_CENTER_FRAME_HOLD_MS    (200U)
-
+/*
+ * 摄像头俯仰舵机角度（搜索 / 低头复检 / 场地 / 撞散低头）统一放在
+ * main.h 的"舵机角度调试区"（MAIN_CAMERA_Y_*）。放在 main.c 里的宏
+ * Menu.c 看不到，所以要改俯仰角去 main.h 那份改。
+ */
 
 /* USER CODE END PD */
 
@@ -135,7 +139,7 @@ int main(void)
 		Error_Handler();
 	}
 
-	/* 初始化两个舵机：PA6 摄像头 Y 轴=60°、PE13 机械框=50°。 */
+	/* 初始化两个舵机：PA6 摄像头 Y 轴=70°、PE13 机械框=50°。 */
   if (Servo_Init() != HAL_OK)
   {
     Error_Handler();

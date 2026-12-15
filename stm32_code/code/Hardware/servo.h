@@ -12,7 +12,7 @@ extern "C" {
 #define SERVO_MAX_ANGLE_DEG  180.0f
 #define SERVO_MIN_PULSE_US   500U
 #define SERVO_MAX_PULSE_US   2500U
-#define SERVO_1_INITIAL_ANGLE_DEG 60.0f  /* PA6，摄像头 Y 轴：搜索 60°，低头 40° */
+#define SERVO_1_INITIAL_ANGLE_DEG 70.0f  /* PA6，摄像头 Y 轴：搜索 70°，低头复检 45° */
 #define SERVO_2_INITIAL_ANGLE_DEG 50.0f  /* PE13，机械框：抬起 0°，闭合 50° */
 #define SERVO_UPDATE_PERIOD_MS 20U
 #define SERVO_GIMBAL_SLEW_RATE_DEG_S 25.0f

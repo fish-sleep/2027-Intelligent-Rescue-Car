@@ -23,6 +23,8 @@ typedef enum {
     RESCUE_WAIT_CAPTURE_DISTANCE,
     RESCUE_WAIT_CAPTURE_APPROACH, /* 远距离预前进到 300mm 后回 TRACKING 重新对准。 */
     RESCUE_WAIT_CAPTURE_FORWARD,
+    RESCUE_PRECHECK_LOWER,        /* 闭框前预检：先低头（框还开着），等镜头到位。 */
+    RESCUE_WAIT_PRECHECK,         /* 闭框前预检：等若干帧确认框口里只有目标这一块。 */
     RESCUE_WAIT_FRAME_CLOSE,      /* 闭框与镜头下降并行，等两路舵机到位。 */
     RESCUE_WAIT_CAMERA_INSPECTION,
     RESCUE_WAIT_CONFIRM_FRAME_OPEN,
@@ -144,6 +146,24 @@ typedef enum {
  * 开框就已经能把物料套进框内，避免直接顶到物料。
  */
 #define MEMU_CAPTURE_DISTANCE_OFFSET_MM    (0.0f)
+/*
+ * ===== 抓取前的近距离孤立度 + 闭框前预检（防止把旁边物料一起套进来） =====
+ * 近距离孤立度：测距采样时用"测距 + 图像 x"把物料换算到相机横向平面(mm)，
+ *   目标与最近其它物料的 mm 距离 < 框口半宽 + 余量 就判为"不孤立"（会带进旁边料）。
+ *   框口宽度、余量按实车实测改。
+ * 闭框前预检：按测距前进到位后先低头（框还开着）看框口区域，
+ *   连续若干帧都只有"目标这一块"才闭框；否则不闭框，后退拉开回 TRACKING 重新对准/撞散。
+ */
+#define MEMU_FRAME_MOUTH_WIDTH_MM          (120.0f)  /* 机械框框口宽度(实测) */
+#define MEMU_ISOLATE_MARGIN_MM             (20.0f)
+#define MEMU_NEAR_ISOLATE_MIN_MM           (((MEMU_FRAME_MOUTH_WIDTH_MM) / 2.0f) + \
+                                            (MEMU_ISOLATE_MARGIN_MM))
+#define MEMU_CAMERA_FOCAL_PX               (708.5f)  /* 相机等效焦距(px, 与 distance.py 一致) */
+#define MEMU_NEAR_ISOLATE_RETRY_MAX        (2U)      /* 不孤立最多退回重试几次，之后硬抓 */
+#define MEMU_PRECHECK_REQUIRED_FRAMES      (3U)      /* 连续这么多帧只有目标一块才闭框 */
+#define MEMU_PRECHECK_MAX_FRAMES           (10U)     /* 预检最多看这么多帧 */
+#define MEMU_PRECHECK_BAD_LIMIT            (2U)      /* 出现这么多帧"多料/不对"就判预检失败 */
+#define MEMU_PRECHECK_BACKOFF_MM           (120.0f)  /* 预检失败时的后退距离 */
 /*
  * 蓝色处理：不对蓝色做对准/避让，只在"蓝色中心与某个物料目标中心足够近"
  * 且这对目标里较近的一个已经够近（y >= MEMU_BLUE_KNOCK_MIN_Y）时，
@@ -292,6 +312,12 @@ static int32_t g_capture_sample_x;
 static int32_t g_capture_sample_y;
 /* 本次抓取是否已经做过"远距离预前进"，保证每次抓取最多预前进一次。 */
 static uint8_t g_capture_long_approach_done;
+/* 近距离孤立度不通过时，已经退回重试过几次（到上限就硬抓，避免死循环）。 */
+static uint8_t g_near_isolate_retry;
+/* 闭框前预检的帧计数：总帧、通过帧、异常帧。 */
+static uint8_t g_precheck_frame_count;
+static uint8_t g_precheck_good_count;
+static uint8_t g_precheck_bad_count;
 /*
  * 横向对准的在线标定状态：
  *   g_align_px_per_deg  —— 当前估计的"每度多少像素"；
@@ -898,6 +924,51 @@ static uint8_t MEMU_FindSampleTarget(const CAM_Target *targets,
 }
 
 /*
+ * 近距离孤立度（毫米）：用"测距 + 图像 x"把目标换算到相机横向平面，
+ * 求采样目标到最近其它目标的水平面距离（横向差 + 纵深差）。
+ * 距离 < MEMU_NEAR_ISOLATE_MIN_MM（框口半宽 + 余量）判为"不孤立"，
+ * 说明抓取时旁边那块会被一起套进框口，应退回（撞散/换目标）。
+ * 距离无效(<=0)无法换算：采样目标无效按孤立处理；其它目标无效则跳过。
+ */
+static uint8_t MEMU_TargetNearIsolated(const CAM_Target *targets,
+                                       uint8_t target_count,
+                                       const CAM_Target *self)
+{
+    uint8_t index;
+    float self_lateral_mm;
+    float other_lateral_mm;
+    float lateral_mm;
+    float depth_mm;
+    float dist_mm;
+
+    if ((targets == NULL) || (self == NULL)) return 1U;
+    if (self->distance_mm <= 0) return 1U;
+
+    self_lateral_mm = ((float)self->x - (float)MEMU_FIELD_IMAGE_CENTER_X) *
+                      (float)self->distance_mm / MEMU_CAMERA_FOCAL_PX;
+
+    for (index = 0U; index < target_count; index++) {
+        if ((targets[index].type == self->type) &&
+            (targets[index].x == self->x) &&
+            (targets[index].y == self->y)) {
+            continue;   /* 自己 */
+        }
+        if (targets[index].distance_mm <= 0) continue;
+
+        other_lateral_mm = ((float)targets[index].x -
+                            (float)MEMU_FIELD_IMAGE_CENTER_X) *
+                           (float)targets[index].distance_mm / MEMU_CAMERA_FOCAL_PX;
+        lateral_mm = other_lateral_mm - self_lateral_mm;
+        depth_mm = (float)targets[index].distance_mm - (float)self->distance_mm;
+        dist_mm = sqrtf(lateral_mm * lateral_mm + depth_mm * depth_mm);
+        if (dist_mm < MEMU_NEAR_ISOLATE_MIN_MM) {
+            return 0U;
+        }
+    }
+    return 1U;
+}
+
+/*
  * 进入测距采样：停车后连续取若干帧同一目标的测距，
  * 取去掉极值后的平均值作为框取前进距离。
  */
@@ -929,6 +1000,8 @@ static HAL_StatusTypeDef MEMU_StartCapture(float forward_mm)
         forward_mm = MEMU_CAPTURE_FINAL_FORWARD_MM;
     }
     g_capture_forward_mm = forward_mm;
+    /* 真正开始抓取了：把"近距离不孤立"的重试次数清零，下次抓取重新计数。 */
+    g_near_isolate_retry = 0U;
 
     /* 从这里开始到框闭合，画面处理冻结，避免中途识别到别的物料。 */
     g_capture_frame_lock = 1U;
@@ -1312,6 +1385,10 @@ HAL_StatusTypeDef MEMU_Init(void)
     MEMU_BlacklistClear();
     MEMU_ResetCaptureDistance();
     g_capture_long_approach_done = 0U;
+    g_near_isolate_retry = 0U;
+    g_precheck_frame_count = 0U;
+    g_precheck_good_count = 0U;
+    g_precheck_bad_count = 0U;
     /* 新一轮任务重新学习 px→deg 的标定值。 */
     g_align_px_per_deg = MEMU_TARGET_ALIGN_INIT_PX_PER_DEG;
     g_align_calib_pending = 0U;
@@ -1922,16 +1999,44 @@ void MEMU_Run(void)
             g_capture_distance_frames++;
             {
                 CAM_Target sample_target;
+                uint8_t sample_found;
 
-                if ((MEMU_FindSampleTarget(g_camera_targets,
-                                           camera_target_count,
-                                           &sample_target) != 0U) &&
+                sample_found = MEMU_FindSampleTarget(g_camera_targets,
+                                                     camera_target_count,
+                                                     &sample_target);
+                if ((sample_found != 0U) &&
                     (sample_target.distance_mm > 0) &&
                     (g_capture_distance_count <
                      (uint8_t)MEMU_CAPTURE_DISTANCE_SAMPLES)) {
                     g_capture_distance_samples[g_capture_distance_count] =
                         sample_target.distance_mm;
                     g_capture_distance_count++;
+                }
+
+                /*
+                 * 近距离孤立度复检：预前进/对准之后车已停在物料前，
+                 * 用当前帧把目标与其它目标的距离换算成 mm，
+                 * 小于"框口半宽 + 余量"说明闭框会把旁边那块也套进来。
+                 * 处理：不抓，退回 TRACKING 重新撞散/换目标；
+                 * 最多退 MEMU_NEAR_ISOLATE_RETRY_MAX 次，之后硬抓避免死循环。
+                 * 只对近距离（预前进已完成或测距 <= 300mm）的采样生效。
+                 */
+                if ((sample_found != 0U) &&
+                    (sample_target.distance_mm > 0) &&
+                    ((g_capture_long_approach_done != 0U) ||
+                     (sample_target.distance_mm <=
+                      (int32_t)MEMU_CAPTURE_LONG_DISTANCE_MM)) &&
+                    (MEMU_TargetNearIsolated(g_camera_targets,
+                                             camera_target_count,
+                                             &sample_target) == 0U)) {
+                    if (g_near_isolate_retry < MEMU_NEAR_ISOLATE_RETRY_MAX) {
+                        g_near_isolate_retry++;
+                        Drive_Stop();
+                        MEMU_ResetCaptureDistance();
+                        g_rescue_last_frame_sequence = CAM_FrameSequence;
+                        g_rescue_state = RESCUE_TRACKING;
+                        break;
+                    }
                 }
             }
 
@@ -2020,24 +2125,97 @@ void MEMU_Run(void)
                 MEMU_RescueFail();
             } else if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
                 /*
-                 * 框取推进到位：闭框和镜头下降两个舵机同时下发，
-                 * 两路并行动作，等一个到位时间就够，省掉一次 500ms 等待。
+                 * 框取推进到位：先不闭框，镜头低头看框口区域做"闭框前预检"，
+                 * 确认框口里只有目标这一块之后才闭框（防止把旁边物料一起套进来）。
                  */
                 Drive_Stop();
-                if ((Servo_SetAngle(2U,
-                                    MEMU_CAPTURE_FRAME_CLOSE_DEG) != HAL_OK) ||
-                    (Servo_SetAngle(MAIN_CAMERA_Y_SERVO_INDEX,
-                                    MAIN_CAMERA_Y_INSPECTION_DEG) != HAL_OK)) {
+                if (Servo_SetAngle(MAIN_CAMERA_Y_SERVO_INDEX,
+                                   MAIN_CAMERA_Y_INSPECTION_DEG) != HAL_OK) {
                     MEMU_RescueFail();
                 } else {
                     g_rescue_servo_start_tick = now;
-                    g_rescue_state = RESCUE_WAIT_FRAME_CLOSE;
+                    g_rescue_state = RESCUE_PRECHECK_LOWER;
+                }
+            }
+            break;
+
+        case RESCUE_PRECHECK_LOWER:
+            /* 闭框前预检：镜头低头到位后放开画面解析，开始连续看框口区域。 */
+            if ((uint32_t)(now - g_rescue_servo_start_tick) >=
+                MEMU_SERVO_SETTLE_MS) {
+                g_capture_frame_lock = 0U;
+                g_rescue_last_frame_sequence = CAM_FrameSequence;
+                g_precheck_frame_count = 0U;
+                g_precheck_good_count = 0U;
+                g_precheck_bad_count = 0U;
+                g_rescue_state = RESCUE_WAIT_PRECHECK;
+            }
+            break;
+
+        case RESCUE_WAIT_PRECHECK:
+            if (Drive_GetState() == DRIVE_STATE_ERROR) {
+                MEMU_RescueFail();
+            } else if (new_frame != 0U) {
+                uint8_t precheck_good;
+
+                g_precheck_frame_count++;
+                precheck_good = (uint8_t)(
+                    (inspection_blue_count == 0U) &&
+                    (inspection_target_count == 1U) &&
+                    (((g_capture_sample_type ==
+                       (int32_t)MEMU_GREEN_TARGET_TYPE) &&
+                      (inspection_green_count == 1U)) ||
+                     ((g_capture_sample_type ==
+                       (int32_t)MEMU_ORANGE_TARGET_TYPE) &&
+                      (inspection_orange_count == 1U)) ||
+                     ((g_capture_sample_type ==
+                       (int32_t)MEMU_BLACK_TARGET_TYPE) &&
+                      (inspection_black_count == 1U))));
+
+                if (precheck_good != 0U) {
+                    g_precheck_good_count++;
+                } else {
+                    g_precheck_bad_count++;
+                }
+
+                if (g_precheck_good_count >= MEMU_PRECHECK_REQUIRED_FRAMES) {
+                    /* 预检通过：闭框，进入原来的复检等待。 */
+                    if (Servo_SetAngle(2U,
+                                       MEMU_CAPTURE_FRAME_CLOSE_DEG) == HAL_OK) {
+                        g_rescue_servo_start_tick = now;
+                        g_rescue_state = RESCUE_WAIT_FRAME_CLOSE;
+                    } else {
+                        MEMU_RescueFail();
+                    }
+                } else if ((g_precheck_bad_count >=
+                            MEMU_PRECHECK_BAD_LIMIT) ||
+                           (g_precheck_frame_count >=
+                            MEMU_PRECHECK_MAX_FRAMES)) {
+                    /*
+                     * 预检失败（框口里多料/颜色不对/超时）：不闭框，
+                     * 后退拉开、框闭合、镜头抬回搜索角，回 TRACKING
+                     * 重新对准（会先撞散或换目标）。
+                     */
+                    Drive_Stop();
+                    MEMU_ResetCaptureDistance();
+                    if ((Servo_SetAngle(2U,
+                                        MEMU_CAPTURE_FRAME_CLOSE_DEG) != HAL_OK) ||
+                        (Servo_SetAngle(MAIN_CAMERA_Y_SERVO_INDEX,
+                                        MAIN_CAMERA_Y_SEARCH_DEG) != HAL_OK)) {
+                        MEMU_RescueFail();
+                        break;
+                    }
+                    if (MEMU_MoveBackward(MEMU_PRECHECK_BACKOFF_MM) != HAL_OK) {
+                        MEMU_RescueFail();
+                        break;
+                    }
+                    g_rescue_state = RESCUE_WAIT_TARGET_ADJUST;
                 }
             }
             break;
 
         case RESCUE_WAIT_FRAME_CLOSE:
-            /* 闭框与镜头下降并行，等两路舵机都到位。 */
+            /* 闭框到位（镜头在预检时已低头），等舵机稳定。 */
             if ((uint32_t)(now - g_rescue_servo_start_tick) >=
                 MEMU_SERVO_SETTLE_MS) {
                 /*
@@ -2424,6 +2602,10 @@ void MEMU_Run(void)
                 g_secondary_lock_type = MEMU_SECONDARY_LOCK_NONE;
                 /* 新一轮抓取：预前进、蓝色撞开、撞散的机会都重新给一次。 */
                 g_capture_long_approach_done = 0U;
+                g_near_isolate_retry = 0U;
+                g_precheck_frame_count = 0U;
+                g_precheck_good_count = 0U;
+                g_precheck_bad_count = 0U;
                 g_blue_knock_count = 0U;
                 g_blue_knock_forward_mm = MEMU_BLUE_KNOCK_DEFAULT_MM;
                 g_smash_count = 0U;

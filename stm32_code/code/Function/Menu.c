@@ -79,6 +79,11 @@ typedef enum {
 #define MEMU_FIRST_GREEN_Y_MIN             (250)
 #define MEMU_FIRST_GREEN_Y_MAX             (350)
 #define MEMU_MULTI_GREEN_Y_SPREAD_MAX      (40)
+/*
+ * 绿色选目标时 y 的同档容差：两个绿目标 y 相差不超过这个值就视为
+ * "距离差不多"同一档，档内再按 x 离对准中心最近来选，避免 y 抖动导致左右摇摆。
+ */
+#define MEMU_GREEN_Y_TIE_PX                (20)
 #define MEMU_MULTI_TARGET_MIN_COUNT        (2U) /* 不分颜色，且带内必须有绿色 */
 #define MEMU_GREEN_ALIGN_STEP_DEG          (5.0f)
 #define MEMU_MULTI_ALIGN_STEP_DEG          (15.0f)
@@ -318,6 +323,8 @@ static uint8_t g_near_isolate_retry;
 static uint8_t g_precheck_frame_count;
 static uint8_t g_precheck_good_count;
 static uint8_t g_precheck_bad_count;
+/* 1 = 当前正在走"预检失败撞开后回 TRACKING"这条拒绝链（撞完后再后退 120）。 */
+static uint8_t g_precheck_fail_action;
 /*
  * 横向对准的在线标定状态：
  *   g_align_px_per_deg  —— 当前估计的"每度多少像素"；
@@ -349,7 +356,6 @@ static uint8_t g_smash_count;
 static uint32_t g_smash_first_tick;
 /* 本次撞散要前进的距离，按最近物料的测距算。 */
 static float g_smash_forward_mm = MEMU_SMASH_FORWARD_MM;
-
 /*
  * 首轮选目标"粘滞"：已经选中的绿色目标没被拉黑/丢框前一直沿用，
  * 避免两个物料（一个左、一个中）之间因帧间小变化来回切换，导致左右转震荡。
@@ -622,27 +628,17 @@ static uint8_t MEMU_FindBestGreenTarget(const CAM_Target *targets,
                                         uint8_t *x_first_adjust)
 {
     uint8_t index;
-    uint8_t max_y_green_index;
-    uint8_t min_x_green_index;
-    uint8_t best_x_in_range_index;
-    uint8_t in_range_green_count;
-    uint8_t all_y_within_spread;
     uint8_t found;
-    uint8_t in_band;
-    uint8_t best_in_band;
     uint8_t green_count;
     uint8_t clean_green_exists;
     uint8_t isolated_green_exists;
     uint8_t skip_this;
+    uint8_t best_found;
+    uint8_t best_index;
     int32_t isolation_px;
-    int32_t target_score;
-    int32_t best_score;
-    int32_t target_x_range_error;
-    int32_t best_x_range_error;
-    int32_t target_x_center_error;
-    int32_t best_x_center_error;
-    int32_t center_x;
-    int32_t center_y;
+    int32_t best_y;
+    int32_t best_x_error;
+    int32_t x_error;
     uint8_t lock_index;
     uint8_t lock_found;
     int32_t lock_best;
@@ -657,25 +653,14 @@ static uint8_t MEMU_FindBestGreenTarget(const CAM_Target *targets,
     *green_target_count = 0U;
     *x_first_adjust = 0U;
     found = 0U;
-    best_in_band = 0U;
+    best_found = 0U;
+    best_index = 0U;
     green_count = 0U;
-    max_y_green_index = 0U;
-    min_x_green_index = 0U;
-    best_x_in_range_index = 0U;
-    in_range_green_count = 0U;
-    all_y_within_spread = 1U;
-    best_score = 0;
-    best_x_range_error = 0;
-    best_x_center_error = 0;
-    center_x = (target_count >= MEMU_MULTI_TARGET_MIN_COUNT) ?
-               (MEMU_MULTI_TARGET_X_MIN + MEMU_MULTI_TARGET_X_MAX) / 2 :
-               (MEMU_SINGLE_TARGET_X_MIN + MEMU_SINGLE_TARGET_X_MAX) / 2;
-    center_y = (target_count >= MEMU_MULTI_TARGET_MIN_COUNT) ?
-               (MEMU_MULTI_TARGET_Y_MIN + MEMU_MULTI_TARGET_Y_MAX) / 2 :
-               (MEMU_SINGLE_TARGET_Y_MIN + MEMU_SINGLE_TARGET_Y_MAX) / 2;
+    best_y = 0;
+    best_x_error = 0;
 
     /*
-     * 升级后的两级偏好：
+     * 候选过滤：
      *   1) 先看有没有"不在失败黑名单里"的绿色；全是黑名单时忽略黑名单；
      *   2) 再看有没有"孤立"的绿色（离最近其它目标 >= 阈值）；有就只选孤立的。
      */
@@ -691,11 +676,18 @@ static uint8_t MEMU_FindBestGreenTarget(const CAM_Target *targets,
         }
     }
 
+    /*
+     * 选目标规则（x+y 结合，不再只看 y 最近）：
+     *   第一遍：统计带内目标数（全部颜色）和候选绿色数，并找最大 y（y 越大越近）。
+     *   第二遍：把 y 与最大者相差 <= MEMU_GREEN_Y_TIE_PX 的视为同一档，
+     *           档内再选 x 离对准中心 305 最近的，最终只选出一个目标。
+     * 这样两个绿色距离差不多时不会被 y 的帧间抖动带着左右摇摆。
+     */
     for (index = 0U; index < target_count; index++) {
-        in_band = (uint8_t)((targets[index].y >= MEMU_MULTI_TARGET_Y_MIN) &&
-                            (targets[index].y <= MEMU_MULTI_TARGET_Y_MAX));
-        /* 此处统计全部颜色，不能只统计绿色目标。 */
-        if (in_band != 0U) (*band_target_count)++;
+        if ((targets[index].y >= MEMU_MULTI_TARGET_Y_MIN) &&
+            (targets[index].y <= MEMU_MULTI_TARGET_Y_MAX)) {
+            (*band_target_count)++;
+        }
         if (targets[index].type != (int32_t)MEMU_GREEN_TARGET_TYPE) continue;
 
         skip_this = 0U;
@@ -711,78 +703,43 @@ static uint8_t MEMU_FindBestGreenTarget(const CAM_Target *targets,
         }
         if (skip_this != 0U) continue;
 
-        if ((green_count == 0U) ||
-            (targets[index].y > targets[max_y_green_index].y)) {
-            max_y_green_index = index;
-        }
-        if ((green_count == 0U) ||
-            (targets[index].x < targets[min_x_green_index].x)) {
-            min_x_green_index = index;
-        }
-        if ((targets[index].y >= MEMU_FIRST_GREEN_Y_MIN) &&
-            (targets[index].y <= MEMU_FIRST_GREEN_Y_MAX)) {
-            if (targets[index].x < MEMU_FIRST_GREEN_X_MIN) {
-                target_x_range_error = MEMU_FIRST_GREEN_X_MIN - targets[index].x;
-            } else if (targets[index].x > MEMU_FIRST_GREEN_X_MAX) {
-                target_x_range_error = targets[index].x - MEMU_FIRST_GREEN_X_MAX;
-            } else {
-                target_x_range_error = 0;
-            }
-            target_x_center_error = MEMU_AbsI32(
-                targets[index].x -
-                ((MEMU_FIRST_GREEN_X_MIN + MEMU_FIRST_GREEN_X_MAX) / 2));
-            if ((in_range_green_count == 0U) ||
-                (target_x_range_error < best_x_range_error) ||
-                ((target_x_range_error == best_x_range_error) &&
-                 (target_x_center_error < best_x_center_error))) {
-                best_x_in_range_index = index;
-                best_x_range_error = target_x_range_error;
-                best_x_center_error = target_x_center_error;
-            }
-            in_range_green_count++;
-        }
         green_count++;
-
-        target_score = MEMU_AbsI32(targets[index].x - center_x) +
-                       MEMU_AbsI32(targets[index].y - center_y);
-        /* 多个绿色中优先选择纵向带内的，避免带外绿色遮蔽可框取目标。 */
-        if ((found == 0U) || (in_band > best_in_band) ||
-            ((in_band == best_in_band) && (target_score < best_score))) {
-            *selected_target = targets[index];
-            best_score = target_score;
-            best_in_band = in_band;
+        if ((found == 0U) || (targets[index].y > best_y)) {
+            best_y = targets[index].y;
             found = 1U;
         }
     }
-
     *green_target_count = green_count;
-    if (green_count >= MEMU_MULTI_TARGET_MIN_COUNT) {
-        if (in_range_green_count != 0U) {
-            /*
-             * Y 合格目标中优先选 X 已在 290～320 的；否则选离该区间最近的。
-             * 多个 X 都合格时，再选最接近区间中心 305 的目标。
-             */
-            *selected_target = targets[best_x_in_range_index];
-        } else {
-            for (index = 0U; index < target_count; index++) {
-                if (targets[index].type != (int32_t)MEMU_GREEN_TARGET_TYPE) {
-                    continue;
-                }
-                if ((targets[max_y_green_index].y - targets[index].y) >
-                    MEMU_MULTI_GREEN_Y_SPREAD_MAX) {
-                    all_y_within_spread = 0U;
-                    break;
-                }
-            }
 
-            if (all_y_within_spread != 0U) {
-                /* 所有绿色 Y 差不超过 40：选 X 最小者，先固定向右调 X。 */
-                *selected_target = targets[min_x_green_index];
-                *x_first_adjust = 1U;
-            } else {
-                /* 未形成紧密组时使用 Y 最大目标，避免流程无后续动作。 */
-                *selected_target = targets[max_y_green_index];
+    if (found != 0U) {
+        for (index = 0U; index < target_count; index++) {
+            if (targets[index].type != (int32_t)MEMU_GREEN_TARGET_TYPE) continue;
+
+            skip_this = 0U;
+            if ((clean_green_exists != 0U) &&
+                (MEMU_BlacklistHit(&targets[index]) != 0U)) {
+                skip_this = 1U;
             }
+            if ((skip_this == 0U) && (isolated_green_exists != 0U)) {
+                isolation_px = MEMU_TargetIsolationPx(targets, target_count,
+                                                      index);
+                if (isolation_px < (int32_t)MEMU_ISOLATED_MIN_PX) {
+                    skip_this = 1U;
+                }
+            }
+            if (skip_this != 0U) continue;
+            if (targets[index].y < (best_y - MEMU_GREEN_Y_TIE_PX)) continue;
+
+            x_error = MEMU_AbsI32(targets[index].x -
+                                  MEMU_TARGET_ALIGN_CENTER_X);
+            if ((best_found == 0U) || (x_error < best_x_error)) {
+                best_index = index;
+                best_x_error = x_error;
+                best_found = 1U;
+            }
+        }
+        if (best_found != 0U) {
+            *selected_target = targets[best_index];
         }
     }
 
@@ -1389,6 +1346,7 @@ HAL_StatusTypeDef MEMU_Init(void)
     g_precheck_frame_count = 0U;
     g_precheck_good_count = 0U;
     g_precheck_bad_count = 0U;
+    g_precheck_fail_action = 0U;
     /* 新一轮任务重新学习 px→deg 的标定值。 */
     g_align_px_per_deg = MEMU_TARGET_ALIGN_INIT_PX_PER_DEG;
     g_align_calib_pending = 0U;
@@ -2192,24 +2150,24 @@ void MEMU_Run(void)
                            (g_precheck_frame_count >=
                             MEMU_PRECHECK_MAX_FRAMES)) {
                     /*
-                     * 预检失败（框口里多料/颜色不对/超时）：不闭框，
-                     * 后退拉开、框闭合、镜头抬回搜索角，回 TRACKING
-                     * 重新对准（会先撞散或换目标）。
+                     * 预检失败（框口里多料/颜色不对/超时）：走
+                     * "开框(0°) → 后退 → 闭框(50°) → 向前撞一下" 把挤在框口的料撞开；
+                     * 撞完镜头抬回搜索角(70°)、再后退 MEMU_PRECHECK_BACKOFF_MM，
+                     * 回 TRACKING 重新对准（会先撞散/换目标）。
+                     * 复用复检失败的 reject 撞开动作组，用一个标志让它在撞完后
+                     * 多做一次后退并回 TRACKING（而不是回 SEARCH）。
                      */
                     Drive_Stop();
                     MEMU_ResetCaptureDistance();
-                    if ((Servo_SetAngle(2U,
-                                        MEMU_CAPTURE_FRAME_CLOSE_DEG) != HAL_OK) ||
-                        (Servo_SetAngle(MAIN_CAMERA_Y_SERVO_INDEX,
-                                        MAIN_CAMERA_Y_SEARCH_DEG) != HAL_OK)) {
+                    g_precheck_fail_action = 1U;
+                    if (Servo_SetAngle(2U,
+                                       MEMU_CONFIRM_FRAME_OPEN_DEG) != HAL_OK) {
+                        g_precheck_fail_action = 0U;
                         MEMU_RescueFail();
                         break;
                     }
-                    if (MEMU_MoveBackward(MEMU_PRECHECK_BACKOFF_MM) != HAL_OK) {
-                        MEMU_RescueFail();
-                        break;
-                    }
-                    g_rescue_state = RESCUE_WAIT_TARGET_ADJUST;
+                    g_rescue_servo_start_tick = now;
+                    g_rescue_state = RESCUE_WAIT_REJECT_FRAME_OPEN;
                 }
             }
             break;
@@ -2447,9 +2405,22 @@ void MEMU_Run(void)
         case RESCUE_WAIT_REJECT_FRAME_RETURN:
             if ((uint32_t)(now - g_rescue_servo_start_tick) >=
                 MEMU_SERVO_SETTLE_MS) {
-                /* 撞开/复检失败结束：丢弃旧帧，回 SEARCH 重新判断。 */
-                g_rescue_last_frame_sequence = CAM_FrameSequence;
-                g_rescue_state = RESCUE_SEARCH;
+                if (g_precheck_fail_action != 0U) {
+                    /*
+                     * 预检失败触发的那次撞开：撞完后还要再后退 120mm，
+                     * 倒车到位后由 RESCUE_WAIT_TARGET_ADJUST 回 TRACKING 重新对准。
+                     */
+                    g_precheck_fail_action = 0U;
+                    if (MEMU_MoveBackward(MEMU_PRECHECK_BACKOFF_MM) == HAL_OK) {
+                        g_rescue_state = RESCUE_WAIT_TARGET_ADJUST;
+                    } else {
+                        MEMU_RescueFail();
+                    }
+                } else {
+                    /* 撞开/复检失败结束：丢弃旧帧，回 SEARCH 重新判断。 */
+                    g_rescue_last_frame_sequence = CAM_FrameSequence;
+                    g_rescue_state = RESCUE_SEARCH;
+                }
             }
             break;
 
@@ -2606,6 +2577,7 @@ void MEMU_Run(void)
                 g_precheck_frame_count = 0U;
                 g_precheck_good_count = 0U;
                 g_precheck_bad_count = 0U;
+                g_precheck_fail_action = 0U;
                 g_blue_knock_count = 0U;
                 g_blue_knock_forward_mm = MEMU_BLUE_KNOCK_DEFAULT_MM;
                 g_smash_count = 0U;

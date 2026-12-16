@@ -17,6 +17,8 @@ typedef enum {
     RESCUE_SMASH_FORWARD,         /* 成簇撞散：直行撞上去。 */
     RESCUE_SMASH_BACK,            /* 成簇撞散：后退拉开距离。 */
     RESCUE_SMASH_RESTORE,         /* 成簇撞散：镜头抬回搜索角。 */
+    RESCUE_BLUE_KNOCK_PREP,       /* 蓝色撞开：机械框闭合到位。 */
+    RESCUE_BLUE_KNOCK_FORWARD,    /* 蓝色撞开：按测距前进把蓝色顶开。 */
     RESCUE_WAIT_CAPTURE_FRAME_OPEN,
     RESCUE_WAIT_CAPTURE_DISTANCE,
     RESCUE_WAIT_CAPTURE_APPROACH, /* 远距离预前进到 300mm 后回 TRACKING 重新对准。 */
@@ -143,17 +145,24 @@ typedef enum {
  */
 #define MEMU_CAPTURE_DISTANCE_OFFSET_MM    (0.0f)
 /*
- * 蓝色处理：不对蓝色做对准/避让，只在"蓝色中心与某个物料目标中心足够近"时，
- * 复用已有的"撞开"动作组（开框 → 后退 → 闭框前撞）把蓝色顶开。
+ * 蓝色处理：不对蓝色做对准/避让，只在"蓝色中心与某个物料目标中心足够近"
+ * 且这对目标里较近的一个已经够近（y >= MEMU_BLUE_KNOCK_MIN_Y）时，
+ * 按测得距离前进把它撞开（与复检失败的"后退200+固定250"撞开动作组分开）。
  * 中心点像素距离阈值 MEMU_BLUE_NEAR_PX；每轮最多撞 MEMU_BLUE_KNOCK_MAX 次。
  */
-#define MEMU_BLUE_NEAR_PX                  (100)
+#define MEMU_BLUE_NEAR_PX                  (60)
 #define MEMU_BLUE_KNOCK_MAX                (3U)
+#define MEMU_BLUE_KNOCK_MIN_Y              (240)
+#define MEMU_BLUE_KNOCK_GAP_MM             (40.0f)
+#define MEMU_BLUE_KNOCK_DEFAULT_MM         (150.0f)
+#define MEMU_BLUE_KNOCK_MIN_FORWARD_MM     (80.0f)
+#define MEMU_BLUE_KNOCK_MAX_FORWARD_MM     (400.0f)
 /*
- * 目标成簇撞散（SMASH）：画面里 >=2 个物料且彼此都靠得很近（没有孤立目标）时，
+ * 目标撞散（SMASH）：画面里只要 >=2 个非蓝物料（不管孤不孤立），
+ * 且最靠近车的物料 y 达到 MEMU_SMASH_MIN_Y（够近、能撞到）时，
  * 镜头低头 MAIN_CAMERA_Y_SMASH_DEG → 直行撞 → 后退 → 镜头抬回搜索角 → 重新判断。
- * 撞到散开（不再成簇）或撞满 MEMU_SMASH_MAX 次 / 超时为止。
- * MEMU_SMASH_MIN_Y：最靠近车的物料 y 达到该值才算"够近"，避免远距离空撞。
+ * 撞到只剩 1 个（散开）或撞满 MEMU_SMASH_MAX 次 / 超时为止；
+ * 撞完/撞满后选目标时"孤立优先"。
  */
 /*
  * 撞散前先进的前撞距离按"测距 - 接触余量"算，不再固定 150mm：
@@ -307,11 +316,23 @@ static uint8_t g_inspection_orange_success_count;
 static uint8_t g_captured_is_casualty;
 /* 本轮物资识别里已经执行过几次"蓝色贴目标就撞开"。 */
 static uint8_t g_blue_knock_count;
+/* 本次蓝色撞开要前进的距离，按最近目标的测距算。 */
+static float g_blue_knock_forward_mm = MEMU_BLUE_KNOCK_DEFAULT_MM;
 /* 成簇撞散：本轮已经撞了几次、第一次撞的时刻（用于超时）。 */
 static uint8_t g_smash_count;
 static uint32_t g_smash_first_tick;
 /* 本次撞散要前进的距离，按最近物料的测距算。 */
 static float g_smash_forward_mm = MEMU_SMASH_FORWARD_MM;
+
+/*
+ * 首轮选目标"粘滞"：已经选中的绿色目标没被拉黑/丢框前一直沿用，
+ * 避免两个物料（一个左、一个中）之间因帧间小变化来回切换，导致左右转震荡。
+ * 用上一次转角和在线标定的 k 预测目标转完后的 x，再按预测位置匹配同一个目标。
+ */
+#define MEMU_FIRST_TARGET_LOCK_RADIUS_PX   (100)
+static uint8_t g_first_target_lock_valid;
+static int32_t g_first_target_lock_x;
+static int32_t g_first_target_lock_y;
 
 static int32_t MEMU_AbsI32(int32_t value)
 {
@@ -596,6 +617,11 @@ static uint8_t MEMU_FindBestGreenTarget(const CAM_Target *targets,
     int32_t best_x_center_error;
     int32_t center_x;
     int32_t center_y;
+    uint8_t lock_index;
+    uint8_t lock_found;
+    int32_t lock_best;
+    int32_t lock_dist;
+    int32_t expected_x;
 
     if ((targets == NULL) || (selected_target == NULL) ||
         (band_target_count == NULL) || (green_target_count == NULL) ||
@@ -732,6 +758,46 @@ static uint8_t MEMU_FindBestGreenTarget(const CAM_Target *targets,
                 *selected_target = targets[max_y_green_index];
             }
         }
+    }
+
+    /*
+     * 目标粘滞：多目标时优先沿用上一次选中的那个绿色，
+     * 用上一次转角 + 在线标定 k 预测它现在应在的位置，按最近匹配，
+     * 避免在两块料之间来回切换导致左右转震荡。
+     */
+    if ((found != 0U) && (g_first_target_lock_valid != 0U)) {
+        expected_x = g_first_target_lock_x;
+        if (g_align_calib_pending != 0U) {
+            expected_x -= (int32_t)(g_align_px_per_deg *
+                                    g_align_last_turn_deg);
+        }
+        lock_found = 0U;
+        lock_best = 0;
+        lock_index = 0U;
+        for (index = 0U; index < target_count; index++) {
+            if (targets[index].type != (int32_t)MEMU_GREEN_TARGET_TYPE) continue;
+            if (MEMU_BlacklistHit(&targets[index]) != 0U) continue;
+            lock_dist = MEMU_AbsI32(targets[index].x - expected_x) +
+                        MEMU_AbsI32(targets[index].y - g_first_target_lock_y);
+            if (lock_dist > (int32_t)MEMU_FIRST_TARGET_LOCK_RADIUS_PX) continue;
+            if ((lock_found == 0U) || (lock_dist < lock_best)) {
+                lock_index = index;
+                lock_best = lock_dist;
+                lock_found = 1U;
+            }
+        }
+        if (lock_found != 0U) {
+            *selected_target = targets[lock_index];
+            *x_first_adjust = 0U;
+        }
+    }
+
+    if (found != 0U) {
+        g_first_target_lock_x = selected_target->x;
+        g_first_target_lock_y = selected_target->y;
+        g_first_target_lock_valid = 1U;
+    } else {
+        g_first_target_lock_valid = 0U;
     }
     return found;
 }
@@ -979,19 +1045,13 @@ static HAL_StatusTypeDef MEMU_AdjustToGreenTarget(const CAM_Target *target,
     (void)band_target_count;
     (void)group_y_min;
     (void)group_y_max;
+    (void)x_first_adjust;
 
     if (target == NULL) return HAL_ERROR;
 
-    /* 带符号的步长；窗口内返回 0，直接进测距采样。 */
-    applied_deg = MEMU_TargetAlignStepDeg(target);
-
-    if ((x_first_adjust != 0U) &&
-        ((target->x < MEMU_FIRST_GREEN_X_MIN) ||
-         (target->x > MEMU_FIRST_GREEN_X_MAX))) {
-        /* 紧密多目标组固定向右转，直到所选目标 X 合格。 */
-        applied_deg = (applied_deg < 0.0f) ? -applied_deg : applied_deg;
-    } else if ((target->x >= MEMU_FIRST_GREEN_X_MIN) &&
-               (target->x <= MEMU_FIRST_GREEN_X_MAX)) {
+    /* 目标 X 已在窗口内：直接进测距采样。 */
+    if ((target->x >= MEMU_FIRST_GREEN_X_MIN) &&
+        (target->x <= MEMU_FIRST_GREEN_X_MAX)) {
         /*
          * 横向已对准画面中间，进入测距采样：停稳后连续取 5 帧目标测距，
          * 去掉极值取平均作为前进量，纵向不再用像素阈值试探。
@@ -999,7 +1059,9 @@ static HAL_StatusTypeDef MEMU_AdjustToGreenTarget(const CAM_Target *target,
         return MEMU_BeginDistanceSampling(target);
     }
 
-    /* 其余情况是 X 偏出窗口：applied_deg 已带符号（正=向右），直接用。 */
+    /* 带符号的步长（正=向右）：目标在窗口左边就左转、在右边就右转，
+     * 不再强制固定向右，避免左边目标被越转越远。 */
+    applied_deg = MEMU_TargetAlignStepDeg(target);
     MEMU_AlignRecordTurn(target, applied_deg);
     status = MEMU_TurnRelative(applied_deg);
     if (status == HAL_OK) g_rescue_state = RESCUE_WAIT_TARGET_ADJUST;
@@ -1033,11 +1095,13 @@ static uint8_t MEMU_IsSelectable(const CAM_Target *target, uint8_t respect_lock)
 }
 
 /*
- * 第二轮选目标（升级版，优先级从高到低）：
+ * 第二轮选目标（优先级从高到低）：
  *   1) 不是蓝色，且符合当前类别锁定（pass0）；
  *   2) 不在失败黑名单里（若全部候选都在黑名单里，忽略黑名单）；
- *   3) 孤立优先（存在离其它目标足够远的候选时，只在孤立候选里选）；
- *   4) 离副窗口中心最近者。
+ *   3) 橙色最优先（有非黑名单的橙色候选时只在橙色里选）；
+ *   4) 孤立优先（在没有橙色的前提下，存在离其它目标足够远的候选时，
+ *      只在孤立候选里选）；
+ *   5) 离副窗口中心最近者。
  * pass0 找不到就把类别锁定清掉、再按同样的规则找一次（原逻辑）。
  */
 static uint8_t MEMU_FindSecondaryTarget(const CAM_Target *targets,
@@ -1049,6 +1113,7 @@ static uint8_t MEMU_FindSecondaryTarget(const CAM_Target *targets,
     uint8_t found;
     uint8_t respect_lock;
     uint8_t clean_exists;
+    uint8_t orange_exists;
     uint8_t isolated_exists;
     int32_t center_x;
     int32_t center_y;
@@ -1066,13 +1131,30 @@ static uint8_t MEMU_FindSecondaryTarget(const CAM_Target *targets,
     for (pass = 0U; pass < 2U; pass++) {
         respect_lock = (uint8_t)((pass == 0U) ? 1U : 0U);
 
-        /* 先看这一 pass 下有没有"非黑名单"以及"非黑名单+孤立"的候选 */
+        /*
+         * 先统计这一 pass 下：
+         *   clean_exists   —— 有没有"非黑名单"的允许候选；
+         *   orange_exists  —— 这些候选里有没有橙色（第二轮起橙色最优先）；
+         *   isolated_exists—— 在"橙色优先"筛完之后，还有没有孤立候选。
+         */
         clean_exists = 0U;
+        orange_exists = 0U;
         isolated_exists = 0U;
         for (index = 0U; index < target_count; index++) {
             if (MEMU_IsSelectable(&targets[index], respect_lock) == 0U) continue;
             if (MEMU_BlacklistHit(&targets[index]) != 0U) continue;
             clean_exists = 1U;
+            if (targets[index].type == (int32_t)MEMU_ORANGE_TARGET_TYPE) {
+                orange_exists = 1U;
+            }
+        }
+        for (index = 0U; index < target_count; index++) {
+            if (MEMU_IsSelectable(&targets[index], respect_lock) == 0U) continue;
+            if (MEMU_BlacklistHit(&targets[index]) != 0U) continue;
+            if ((orange_exists != 0U) &&
+                (targets[index].type != (int32_t)MEMU_ORANGE_TARGET_TYPE)) {
+                continue;
+            }
             if (MEMU_TargetIsolationPx(targets, target_count, index) >=
                 (int32_t)MEMU_ISOLATED_MIN_PX) {
                 isolated_exists = 1U;
@@ -1085,6 +1167,8 @@ static uint8_t MEMU_FindSecondaryTarget(const CAM_Target *targets,
             if (MEMU_IsSelectable(&targets[index], respect_lock) == 0U) continue;
             if ((clean_exists != 0U) &&
                 (MEMU_BlacklistHit(&targets[index]) != 0U)) continue;
+            if ((orange_exists != 0U) &&
+                (targets[index].type != (int32_t)MEMU_ORANGE_TARGET_TYPE)) continue;
             if ((isolated_exists != 0U) &&
                 (MEMU_TargetIsolationPx(targets, target_count, index) <
                  (int32_t)MEMU_ISOLATED_MIN_PX)) continue;
@@ -1218,9 +1302,13 @@ HAL_StatusTypeDef MEMU_Init(void)
     g_search_spin_start_tick = 0U;
     g_captured_is_casualty = 0U;
     g_blue_knock_count = 0U;
+    g_blue_knock_forward_mm = MEMU_BLUE_KNOCK_DEFAULT_MM;
     g_smash_count = 0U;
     g_smash_first_tick = 0U;
     g_smash_forward_mm = MEMU_SMASH_FORWARD_MM;
+    g_first_target_lock_valid = 0U;
+    g_first_target_lock_x = 0;
+    g_first_target_lock_y = 0;
     MEMU_BlacklistClear();
     MEMU_ResetCaptureDistance();
     g_capture_long_approach_done = 0U;
@@ -1263,6 +1351,26 @@ static float MEMU_SmashForwardMm(int32_t distance_mm)
     return forward_mm;
 }
 
+/*
+ * 蓝色撞开这次要前进多远：用最近目标的测距 - 接触余量，
+ * 夹在 [MIN, MAX] 之间；测距无效(<=0)时退回固定 150mm。
+ */
+static float MEMU_BlueKnockForwardMm(int32_t distance_mm)
+{
+    float forward_mm;
+
+    if (distance_mm <= 0) {
+        return MEMU_BLUE_KNOCK_DEFAULT_MM;
+    }
+    forward_mm = (float)distance_mm - MEMU_BLUE_KNOCK_GAP_MM;
+    if (forward_mm < MEMU_BLUE_KNOCK_MIN_FORWARD_MM) {
+        forward_mm = MEMU_BLUE_KNOCK_MIN_FORWARD_MM;
+    } else if (forward_mm > MEMU_BLUE_KNOCK_MAX_FORWARD_MM) {
+        forward_mm = MEMU_BLUE_KNOCK_MAX_FORWARD_MM;
+    }
+    return forward_mm;
+}
+
 void MEMU_Run(void)
 {
     uint32_t now;
@@ -1290,7 +1398,8 @@ void MEMU_Run(void)
     uint8_t blue_near_target;
     uint8_t cluster_smash_needed;
     uint8_t nonblue_target_count;
-    uint8_t isolated_nonblue_found;
+    int32_t blue_knock_max_y;
+    int32_t blue_knock_distance_mm;
     int32_t smash_max_y;
     int32_t smash_target_x;
     int32_t smash_distance_mm;
@@ -1349,7 +1458,8 @@ void MEMU_Run(void)
     blue_near_target = 0U;
     cluster_smash_needed = 0U;
     nonblue_target_count = 0U;
-    isolated_nonblue_found = 0U;
+    blue_knock_max_y = 0;
+    blue_knock_distance_mm = 0;
     smash_max_y = 0;
     smash_target_x = (int32_t)MEMU_FIELD_IMAGE_CENTER_X;
     smash_distance_mm = 0;
@@ -1470,11 +1580,11 @@ void MEMU_Run(void)
             }
             /*
              * 蓝色不避让、也不对准，只判断"蓝色中心与任何一个非蓝物料目标中心"
-             * 是不是足够近（像素阈值 MEMU_BLUE_NEAR_PX）；
-             * 近的话在 SEARCH/TRACKING 里触发一次已有的撞开动作组。
+             * 是不是足够近（像素阈值 MEMU_BLUE_NEAR_PX），并且这对目标里较近的
+             * 一个已经足够近（y >= MEMU_BLUE_KNOCK_MIN_Y，避免远处同框也触发）。
+             * 满足时在 SEARCH/TRACKING 里按较近目标的测距前进，把它撞开。
              */
-            for (blue_index = 0U;
-                 (blue_index < camera_target_count) && (blue_near_target == 0U);
+            for (blue_index = 0U; blue_index < camera_target_count;
                  blue_index++) {
                 if (g_camera_targets[blue_index].type !=
                     (int32_t)MEMU_BLUE_TARGET_TYPE) {
@@ -1482,29 +1592,46 @@ void MEMU_Run(void)
                 }
                 for (other_index = 0U; other_index < camera_target_count;
                      other_index++) {
+                    int32_t pair_max_y;
+                    int32_t near_distance_mm;
+
                     if (g_camera_targets[other_index].type ==
                         (int32_t)MEMU_BLUE_TARGET_TYPE) {
                         continue;
                     }
                     if ((MEMU_AbsI32(g_camera_targets[blue_index].x -
-                                     g_camera_targets[other_index].x) <=
-                         (int32_t)MEMU_BLUE_NEAR_PX) &&
+                                     g_camera_targets[other_index].x) >
+                         (int32_t)MEMU_BLUE_NEAR_PX) ||
                         (MEMU_AbsI32(g_camera_targets[blue_index].y -
-                                     g_camera_targets[other_index].y) <=
+                                     g_camera_targets[other_index].y) >
                          (int32_t)MEMU_BLUE_NEAR_PX)) {
+                        continue;
+                    }
+                    if (g_camera_targets[blue_index].y >=
+                        g_camera_targets[other_index].y) {
+                        pair_max_y = g_camera_targets[blue_index].y;
+                        near_distance_mm = g_camera_targets[blue_index].distance_mm;
+                    } else {
+                        pair_max_y = g_camera_targets[other_index].y;
+                        near_distance_mm = g_camera_targets[other_index].distance_mm;
+                    }
+                    if (pair_max_y < (int32_t)MEMU_BLUE_KNOCK_MIN_Y) {
+                        continue;
+                    }
+                    if ((pair_max_y > blue_knock_max_y) ||
+                        (blue_near_target == 0U)) {
                         blue_near_target = 1U;
-                        break;
+                        blue_knock_max_y = pair_max_y;
+                        blue_knock_distance_mm = near_distance_mm;
                     }
                 }
             }
             /*
-             * 成簇判定：画面里 >=2 个非蓝物料，且它们都不是"孤立"目标
-             * （离最近其它目标的曼哈顿距离都 < MEMU_ISOLATED_MIN_PX），
-             * 并且至少有一个已经足够近（y >= MEMU_SMASH_MIN_Y，能撞到）。
-             * 满足时在 SEARCH/TRACKING 里进入"低头撞散"动作组。
+             * 撞散判定：画面里只要 >=2 个非蓝物料（不管它们孤不孤立），
+             * 并且至少有一个已经足够近（y >= MEMU_SMASH_MIN_Y，能撞到），
+             * 就先去"低头撞散"；撞完/撞满次数后再选目标，选目标时孤立优先。
              */
             nonblue_target_count = 0U;
-            isolated_nonblue_found = 0U;
             smash_max_y = 0;
             smash_target_x = (int32_t)MEMU_FIELD_IMAGE_CENTER_X;
             smash_distance_mm = 0;
@@ -1519,15 +1646,8 @@ void MEMU_Run(void)
                     smash_target_x = g_camera_targets[index].x;
                     smash_distance_mm = g_camera_targets[index].distance_mm;
                 }
-                if (MEMU_TargetIsolationPx(g_camera_targets,
-                                           camera_target_count,
-                                           index) >=
-                    (int32_t)MEMU_ISOLATED_MIN_PX) {
-                    isolated_nonblue_found = 1U;
-                }
             }
             if ((nonblue_target_count >= 2U) &&
-                (isolated_nonblue_found == 0U) &&
                 (smash_max_y >= MEMU_SMASH_MIN_Y)) {
                 cluster_smash_needed = 1U;
             }
@@ -1567,7 +1687,7 @@ void MEMU_Run(void)
             }
             if ((Drive_IsBusy() != 0U) || (new_frame == 0U)) break;
 
-            /* 已经不成簇了：清掉撞散计数，后面正常选目标 */
+            /* 画面只剩一个物料/没物料了：清掉撞散计数，后面正常选目标 */
             if (cluster_smash_needed == 0U) {
                 g_smash_count = 0U;
                 g_smash_first_tick = 0U;
@@ -1576,15 +1696,17 @@ void MEMU_Run(void)
             if ((blue_near_target != 0U) &&
                 (g_blue_knock_count < MEMU_BLUE_KNOCK_MAX)) {
                 /*
-                 * 蓝色贴着某个物料目标：不做避让动作，直接复用已有的
-                 * "撞开"动作组（开框 → 后退 → 闭框前撞 → 回搜索姿态）。
-                 * 注意蓝色本身依旧不参与对准/选择（FindSecondaryTarget 会跳过它）。
+                 * 蓝色贴着某个物料目标且已经足够近：走"蓝色专用"的小动作组，
+                 * 不后退、按较近目标的测距前进撞开（与复检失败的
+                 * 开框→后退200→固定250 撞开动作组分开）。
                  */
                 g_blue_knock_count++;
+                g_blue_knock_forward_mm =
+                    MEMU_BlueKnockForwardMm(blue_knock_distance_mm);
                 if (Servo_SetAngle(2U,
-                                   MEMU_CONFIRM_FRAME_OPEN_DEG) == HAL_OK) {
+                                   MEMU_CAPTURE_FRAME_CLOSE_DEG) == HAL_OK) {
                     g_rescue_servo_start_tick = now;
-                    g_rescue_state = RESCUE_WAIT_REJECT_FRAME_OPEN;
+                    g_rescue_state = RESCUE_BLUE_KNOCK_PREP;
                 } else {
                     MEMU_RescueFail();
                 }
@@ -1594,10 +1716,10 @@ void MEMU_Run(void)
                         ((uint32_t)(now - g_smash_first_tick) <
                          MEMU_SMASH_TIMEOUT_MS))) {
                 /*
-                 * 目标成簇：先横向对准最近的那块物料（x 偏出中心就转一点，
+                 * 画面有 >=2 个物料：先横向对准最近的那块（x 偏出中心就转一点，
                  * 转到位后再判，转的时候不消耗撞散次数）；
                  * 对准后按"测距 - 接触余量"算出前撞距离，
-                 * 走"低头 55° → 直行撞 → 后退 → 抬头"动作组，撞到散或超时为止。
+                 * 走"低头 55° → 直行撞 → 后退 → 抬头"动作组，撞到只剩 1 个或超时为止。
                  */
                 if (MEMU_AbsI32(smash_target_x -
                                 (int32_t)MEMU_FIELD_IMAGE_CENTER_X) >
@@ -1760,6 +1882,29 @@ void MEMU_Run(void)
                 /* 丢弃动作期间的画面，用停稳后的新帧重新判断是否成簇。 */
                 g_rescue_last_frame_sequence = CAM_FrameSequence;
                 g_rescue_state = RESCUE_TRACKING;
+            }
+            break;
+
+        case RESCUE_BLUE_KNOCK_PREP:
+            /* 蓝色撞开：机械框闭合到位后，按测距算出的距离直接前进撞开。 */
+            if ((uint32_t)(now - g_rescue_servo_start_tick) >=
+                MEMU_SERVO_SETTLE_MS) {
+                if (Go_Line_mm(g_blue_knock_forward_mm) == HAL_OK) {
+                    g_rescue_state = RESCUE_BLUE_KNOCK_FORWARD;
+                } else {
+                    MEMU_RescueFail();
+                }
+            }
+            break;
+
+        case RESCUE_BLUE_KNOCK_FORWARD:
+            if (Drive_GetState() == DRIVE_STATE_ERROR) {
+                MEMU_RescueFail();
+            } else if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
+                /* 撞开完成：丢弃旧帧，回 SEARCH 重新判断。 */
+                g_capture_long_approach_done = 0U;
+                g_rescue_last_frame_sequence = CAM_FrameSequence;
+                g_rescue_state = RESCUE_SEARCH;
             }
             break;
 
@@ -2247,6 +2392,28 @@ void MEMU_Run(void)
                 MEMU_RescueFail();
             } else if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
                 Drive_Stop();
+                /*
+                 * 放置完成、后退动作执行完之后校准里程计：
+                 * 按刚放下的物料类别，把位姿直接对齐到对应投放区的坐标
+                 * （绿/黑 → 区域1，橙 → 区域2），抵掉视觉接近/投放阶段的累计误差。
+                 * 车头角度保持当前值（此时仍是 -90°）。
+                 */
+                {
+                    Drive_Pose place_pose;
+                    float calibrate_x_mm;
+                    float calibrate_y_mm;
+
+                    place_pose = Drive_GetPose();
+                    if (g_captured_is_casualty != 0U) {
+                        calibrate_x_mm = MEMU_FIELD_PLACE2_X_MM;
+                        calibrate_y_mm = MEMU_FIELD_PLACE2_Y_MM;
+                    } else {
+                        calibrate_x_mm = MEMU_FIELD_PLACE1_X_MM;
+                        calibrate_y_mm = MEMU_FIELD_PLACE1_Y_MM;
+                    }
+                    Drive_SetPose(calibrate_x_mm, calibrate_y_mm,
+                                  place_pose.heading_deg);
+                }
                 /* 撤退到位后通知摄像头恢复物资识别，并切回目标解析模式。 */
                 if (CAM_SendCommand(MEMU_CAMERA_START_COMMAND) != HAL_OK) {
                     MEMU_RescueFail();
@@ -2258,8 +2425,12 @@ void MEMU_Run(void)
                 /* 新一轮抓取：预前进、蓝色撞开、撞散的机会都重新给一次。 */
                 g_capture_long_approach_done = 0U;
                 g_blue_knock_count = 0U;
+                g_blue_knock_forward_mm = MEMU_BLUE_KNOCK_DEFAULT_MM;
                 g_smash_count = 0U;
                 g_smash_first_tick = 0U;
+                g_first_target_lock_valid = 0U;
+                g_first_target_lock_x = 0;
+                g_first_target_lock_y = 0;
                 MEMU_BlacklistClear();
                 if (Servo_SetAngle(MAIN_CAMERA_Y_SERVO_INDEX,
                                    MAIN_CAMERA_Y_SEARCH_DEG) != HAL_OK) {

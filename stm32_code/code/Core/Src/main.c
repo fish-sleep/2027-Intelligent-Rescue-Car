@@ -46,14 +46,14 @@
 #define MAIN_START_CENTER_R0_DEG  (45.0f)
 #define MAIN_START_CENTER_DIR     (0U)
 #define MAIN_START_CENTER_R1_DEG  (45.0f)
-#define MAIN_CENTER_SPIN_DEG          (360.0f)
-#define MAIN_CENTER_FRAME_OPEN_DEG  (0.0f)      /* 机械框抬起 */
-#define MAIN_CENTER_FRAME_RETURN_DEG (55.0f)    /* 机械框放下/闭合 */
-#define MAIN_CENTER_FRAME_HOLD_MS    (200U)
 /*
  * 摄像头俯仰舵机角度（搜索 / 低头复检 / 场地 / 撞散低头）统一放在
  * main.h 的"舵机角度调试区"（MAIN_CAMERA_Y_*）。放在 main.c 里的宏
  * Menu.c 看不到，所以要改俯仰角去 main.h 那份改。
+ *
+ * 到达场地中心后的"撞开物料堆"交给 Menu.c 的视觉撞散（SMASH）：
+ * 视觉判断成簇 → 对准 → 低头 → 按测距前进撞 → 后退 → 抬头，最多 3 次，
+ * 不再在 main.c 里写死距离。
  */
 
 /* USER CODE END PD */
@@ -194,36 +194,8 @@ int main(void)
     HAL_Delay(1U);
   }
 
-  /* 到达中心后一次启动电机，连续原地旋转一圈，中途不停车。 */
-  if (Drive_TurnContinuous(MAIN_CENTER_SPIN_DEG) != HAL_OK)
-  {
-    Drive_Stop();
-    Error_Handler();
-  }
-
-  while (Drive_GetState() != DRIVE_STATE_ARRIVED)
-  {
-    Drive_Update();
-    if (Drive_GetState() == DRIVE_STATE_ERROR)
-    {
-      Drive_Stop();
-      Error_Handler();
-    }
-    HAL_Delay(1U);
-  }
-
-  /* 一圈旋转完成后，机械框抬起(0°)，保持 200ms，再放下闭合(50°)。 */
-  if (Servo_SetAngle(2U, MAIN_CENTER_FRAME_OPEN_DEG) != HAL_OK)
-  {
-    Drive_Stop();
-    Error_Handler();
-  }
-  HAL_Delay(MAIN_CENTER_FRAME_HOLD_MS);
-  if (Servo_SetAngle(2U, MAIN_CENTER_FRAME_RETURN_DEG) != HAL_OK)
-  {
-    Drive_Stop();
-    Error_Handler();
-  }
+  /* 到达中心后：不做原地转圈、不抬机械框（保持上电初始化的放下姿态）。
+   * 撞开物料堆由 Menu.c 的视觉撞散（SMASH）负责，这里不再写死动作。 */
 
 #endif /* MAIN_START_CENTER_ENABLE */
 

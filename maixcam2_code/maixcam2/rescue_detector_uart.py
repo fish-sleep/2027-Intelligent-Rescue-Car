@@ -26,7 +26,7 @@ STRIDES = (8, 16, 32)  # YOLO11 三个检测头的下采样步长
 MAX_NMS_CANDIDATES = 300  # 进入 NMS 的最大候选框数,控制计算量
 MODE_TARGET = 1  # 模式 1:目标(物资/伤员/危险品)检测
 MODE_ZONE = 2  # 模式 2:红色投放区(t=1) + 黑色边界(t=2);收到 B 后改为左=11/右=12
-START_IN_ZONE_MODE = 1  # 开机是否直接进入模式 2(1=开机就红/黑识别,0=先停在模式 1)
+START_IN_ZONE_MODE = 0  # 开机是否直接进入模式 2(1=开机就红/黑识别,0=先停在模式 1)
 
 
 class Detection:
@@ -241,19 +241,60 @@ def draw_mode_indicator(frame, mode):
     )
 
 
+def _zone_rects(frame, width, height):
+    """收集场地色块(红垫 t=1/11/12 与黑线 t=2)的外接框,作为模式 1 排除区域。
+
+    复用 black.py 的空间滤波;红黑两类阈值和场地模式完全一致,
+    保证"模式 2/3 认为的场地"和"模式 1 排除的场地"是同一块区域。
+    """
+    rects = []
+    for lab, min_px, fill in (
+        (config.RED_LAB, config.RED_PIXELS_MIN, None),  # 红垫/左右红块
+        (config.BLACK_LAB, config.BLACK_PIXELS_MIN, config.ZONE_MIN_FILL_BLACK),  # 黑线
+    ):
+        for b in black.collect_blobs(frame, lab, min_px, width, height, fill):
+            rects.append((b.x(), b.y(), b.x() + b.w(), b.y() + b.h()))
+    return rects
+
+
+def _in_zone(center_x, center_y, rects, margin):
+    """目标中心是否落在任一场地区域(外接框外扩 margin)内。"""
+    for x0, y0, x1, y1 in rects:
+        if x0 - margin <= center_x <= x1 + margin and y0 - margin <= center_y <= y1 + margin:
+            return True
+    return False
+
+
 def detect_targets(detector, frame, distance_estimator):
-    """目标模式:检测所有目标,逐个估算测距,画框并生成 ASCII 帧。"""
+    """目标模式:检测所有目标,逐个估算测距,画框并生成 ASCII 帧。
+
+    场地内的物料(已搬运进去的)中心落在红垫/黑线色块范围内,直接跳过不上报。
+    """
     objects = detector.detect(
         frame,
         conf_th=config.CONFIDENCE_THRESHOLD,
         iou_th=config.IOU_THRESHOLD,
     )
+    # 每帧先算一次场地区域(纯 find_blobs,不开模型,开销很小)
+    zone_rects = _zone_rects(frame, detector.input_width(), detector.input_height()) \
+        if config.EXCLUDE_TARGETS_IN_ZONE else []
+    gray = image.Color.from_rgb(160, 160, 160)
+    for x0, y0, x1, y1 in zone_rects:  # 调试:灰框标出排除区域
+        frame.draw_rect(x0 - config.ZONE_EXCLUDE_MARGIN_PX, y0 - config.ZONE_EXCLUDE_MARGIN_PX,
+                        (x1 - x0) + 2 * config.ZONE_EXCLUDE_MARGIN_PX,
+                        (y1 - y0) + 2 * config.ZONE_EXCLUDE_MARGIN_PX,
+                        color=gray, thickness=1)
     # 按得分降序,最多上报 config.MAX_TARGETS 个目标
     selected = sorted(objects, key=lambda obj: obj.score, reverse=True)[: config.MAX_TARGETS]
     detections = []
+    skipped_in_zone = 0
     for obj in selected:
         center_x = int(round(obj.x + obj.w / 2))
         center_y = int(round(obj.y + obj.h / 2))
+        # 场地内物料:已搬运进场的,不画框、不进上报列表
+        if _in_zone(center_x, center_y, zone_rects, config.ZONE_EXCLUDE_MARGIN_PX):
+            skipped_in_zone += 1
+            continue
         # 测距由检测框高度反推,协议里 0 表示未知
         distance_mm = (
             distance_estimator.estimate(obj.class_id, obj.w, obj.h)

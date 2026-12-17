@@ -80,10 +80,13 @@ typedef enum {
 #define MEMU_FIRST_GREEN_Y_MAX             (350)
 #define MEMU_MULTI_GREEN_Y_SPREAD_MAX      (40)
 /*
- * 绿色选目标时 y 的同档容差：两个绿目标 y 相差不超过这个值就视为
- * "距离差不多"同一档，档内再按 x 离对准中心最近来选，避免 y 抖动导致左右摇摆。
+ * 选目标时的同档容差（先 x 后 y）：
+ * 先选 x 离画面中心 320 最近（x 误差最小）的目标；
+ * 与最小 x 误差相差不超过这个值的视为同一档，档内再选 y 最大（离车最近）的。
  */
-#define MEMU_GREEN_Y_TIE_PX                (20)
+#define MEMU_GREEN_X_TIE_PX                (20)
+/* 选目标比较 x 用的中心：图像水平中线（640 宽时为 320）。 */
+#define MEMU_SELECT_CENTER_X               (320)
 #define MEMU_MULTI_TARGET_MIN_COUNT        (2U) /* 不分颜色，且带内必须有绿色 */
 #define MEMU_GREEN_ALIGN_STEP_DEG          (5.0f)
 #define MEMU_MULTI_ALIGN_STEP_DEG          (15.0f)
@@ -205,6 +208,13 @@ typedef enum {
 #define MEMU_SMASH_TIMEOUT_MS              (6000U)
 #define MEMU_CAPTURE_FRAME_CLOSE_DEG       (50.0f)
 #define MEMU_SERVO_SETTLE_MS               (500U)
+/*
+ * 每次转向/小步移动到位后的"画面稳定窗口"(ms)：
+ * 摄像头"拍照→推理→串口发送"有延迟，车停稳瞬间刚收到的帧可能是转向途中拍的，
+ * 用它算下一步会左右过冲。到位后先等一小段，把窗口内收到的旧帧丢掉，
+ * 只采用窗口结束后到达的新帧再判断。
+ */
+#define MEMU_ADJUST_SETTLE_MS              (100U)
 #define MEMU_INSPECTION_MAX_FRAMES         (10U)
 #define MEMU_INSPECTION_REQUIRED_FRAMES    (7U)
 /* 摄像头俯仰角度宏已统一挪到 main.h 的"舵机角度调试区"（MAIN_CAMERA_Y_*）。 */
@@ -282,7 +292,7 @@ typedef enum {
  * 投放动作：开框 -> 前进 PUSH 推进去 -> 后退 BACK_OFF -> 闭框 -> 倒车 RETREAT。
  * 推进距离 80mm：之前 50mm 推得不够深，物料容易留在框口。
  */
-#define MEMU_FIELD_PUSH_FORWARD_MM         (60.0f)
+#define MEMU_FIELD_PUSH_FORWARD_MM         (150.0f)
 #define MEMU_FIELD_BACK_OFF_MM             (150.0f)
 #define MEMU_FIELD_RETREAT_MM              (200.0f)
 #define MEMU_RAD_PER_DEG                   (0.017453292519943295f)
@@ -302,6 +312,9 @@ static MEMU_RescueState g_rescue_state = RESCUE_STOPPED;
 static CAM_Target g_rescue_target;
 static uint32_t g_rescue_last_frame_sequence;
 static uint32_t g_rescue_servo_start_tick;
+/* 到位后画面稳定窗口：active=1 表示正在等新画面，tick 是窗口起点。 */
+static uint8_t g_adjust_settle_active;
+static uint32_t g_adjust_settle_tick;
 static CAM_Target g_camera_targets[CAM_MAX_TARGET_COUNT];
 /*
  * 场地模式最近一次检测到的投放区，0=区域1(t=11)，1=区域2(t=12)，
@@ -684,11 +697,11 @@ static uint8_t MEMU_FindBestGreenTarget(const CAM_Target *targets,
     }
 
     /*
-     * 选目标规则（x+y 结合，不再只看 y 最近）：
-     *   第一遍：统计带内目标数（全部颜色）和候选绿色数，并找最大 y（y 越大越近）。
-     *   第二遍：把 y 与最大者相差 <= MEMU_GREEN_Y_TIE_PX 的视为同一档，
-     *           档内再选 x 离对准中心 305 最近的，最终只选出一个目标。
-     * 这样两个绿色距离差不多时不会被 y 的帧间抖动带着左右摇摆。
+     * 选目标规则（先 x 后 y）：
+     *   第一遍：统计带内目标数（全部颜色）和候选绿色数，并找 x 离画面中心 320
+     *           最近（x 误差最小）的候选。
+     *   第二遍：把 x 误差与最小者相差 <= MEMU_GREEN_X_TIE_PX 的视为同一档，
+     *           档内再选 y 最大（离车最近）的，最终只选出一个目标。
      */
     for (index = 0U; index < target_count; index++) {
         if ((targets[index].y >= MEMU_MULTI_TARGET_Y_MIN) &&
@@ -711,14 +724,19 @@ static uint8_t MEMU_FindBestGreenTarget(const CAM_Target *targets,
         if (skip_this != 0U) continue;
 
         green_count++;
-        if ((found == 0U) || (targets[index].y > best_y)) {
-            best_y = targets[index].y;
+        x_error = MEMU_AbsI32(targets[index].x -
+                              MEMU_SELECT_CENTER_X);
+        if ((found == 0U) || (x_error < best_x_error)) {
+            best_x_error = x_error;
             found = 1U;
         }
     }
     *green_target_count = green_count;
 
     if (found != 0U) {
+        best_found = 0U;
+        best_index = 0U;
+        best_y = 0;
         for (index = 0U; index < target_count; index++) {
             if (targets[index].type != (int32_t)MEMU_GREEN_TARGET_TYPE) continue;
 
@@ -735,13 +753,15 @@ static uint8_t MEMU_FindBestGreenTarget(const CAM_Target *targets,
                 }
             }
             if (skip_this != 0U) continue;
-            if (targets[index].y < (best_y - MEMU_GREEN_Y_TIE_PX)) continue;
 
             x_error = MEMU_AbsI32(targets[index].x -
-                                  MEMU_TARGET_ALIGN_CENTER_X);
-            if ((best_found == 0U) || (x_error < best_x_error)) {
+                                  MEMU_SELECT_CENTER_X);
+            if (x_error > (best_x_error + (int32_t)MEMU_GREEN_X_TIE_PX)) {
+                continue;
+            }
+            if ((best_found == 0U) || (targets[index].y > best_y)) {
                 best_index = index;
-                best_x_error = x_error;
+                best_y = targets[index].y;
                 best_found = 1U;
             }
         }
@@ -1123,6 +1143,26 @@ static uint8_t MEMU_IsRound2OrangeOnly(void)
     return (uint8_t)((START_FLAG != 0U) && (g_delivered_count == 1U));
 }
 
+/*
+ * 当前轮次允许作为"物料目标"的类型（搜索/撞散/蓝色撞开/选目标都用这一份规则）：
+ *   第 1 轮（START_FLAG == 0）：只算绿色；
+ *   第 2 轮：只算橙色；
+ *   第 3 轮起：绿、橙、黑都算；蓝色任何时候都不算目标。
+ */
+static uint8_t MEMU_IsRoundTargetType(int32_t type)
+{
+    if (type == (int32_t)MEMU_BLUE_TARGET_TYPE) {
+        return 0U;
+    }
+    if (START_FLAG == 0U) {
+        return (uint8_t)(type == (int32_t)MEMU_GREEN_TARGET_TYPE);
+    }
+    if (MEMU_IsRound2OrangeOnly() != 0U) {
+        return (uint8_t)(type == (int32_t)MEMU_ORANGE_TARGET_TYPE);
+    }
+    return 1U;
+}
+
 /* 第二轮候选允许条件：排除蓝色；第 2 轮只允许橙色；有类别锁定时只允许锁定类别。 */
 static uint8_t MEMU_IsSelectable(const CAM_Target *target, uint8_t respect_lock)
 {
@@ -1148,8 +1188,8 @@ static uint8_t MEMU_IsSelectable(const CAM_Target *target, uint8_t respect_lock)
  *   3) 橙色最优先（有非黑名单的橙色候选时只在橙色里选）；
  *   4) 孤立优先（在没有橙色的前提下，存在离其它目标足够远的候选时，
  *      只在孤立候选里选）；
- *   5) 先 y 后 x（与首轮绿色一致）：先取 y 最大者，y 与最大者相差
- *      <= MEMU_GREEN_Y_TIE_PX 的视为同一档，档内选 x 离对准中心 305 最近的。
+ *   5) 先 x 后 y（与首轮绿色一致）：先取 x 离画面中心 320 最近（x 误差最小）者，
+ *      x 误差与最小者相差 <= MEMU_GREEN_X_TIE_PX 的视为同一档，档内选 y 最大（最近）的。
  * pass0 找不到就把类别锁定清掉、再按同样的规则找一次（原逻辑）。
  */
 static uint8_t MEMU_FindSecondaryTarget(const CAM_Target *targets,
@@ -1208,14 +1248,14 @@ static uint8_t MEMU_FindSecondaryTarget(const CAM_Target *targets,
         }
 
         /*
-         * 选目标规则（与首轮绿色一致：先 y 后 x，只是候选已经过
+         * 选目标规则（与首轮绿色一致：先 x 后 y，只是候选已经过
          * "类别锁/黑名单/橙色优先/孤立优先"筛选）：
-         *   第一遍：找候选里最大 y（y 越大离车越近，优先级最高）；
-         *   第二遍：y 与最大者相差 <= MEMU_GREEN_Y_TIE_PX 的视为"距离差不多"
-         *           同一档，档内再选 x 离对准中心 305 最近的。
+         *   第一遍：找候选里 x 离画面中心 320 最近（x 误差最小）者；
+         *   第二遍：x 误差与最小者相差 <= MEMU_GREEN_X_TIE_PX 的视为同一档，
+         *           档内再选 y 最大（离车最近）的。
          */
         found = 0U;
-        best_y = 0;
+        best_x_error = 0;
         for (index = 0U; index < target_count; index++) {
             if (MEMU_IsSelectable(&targets[index], respect_lock) == 0U) continue;
             if ((clean_exists != 0U) &&
@@ -1226,15 +1266,17 @@ static uint8_t MEMU_FindSecondaryTarget(const CAM_Target *targets,
                 (MEMU_TargetIsolationPx(targets, target_count, index) <
                  (int32_t)MEMU_ISOLATED_MIN_PX)) continue;
 
-            if ((found == 0U) || (targets[index].y > best_y)) {
-                best_y = targets[index].y;
+            x_error = MEMU_AbsI32(targets[index].x -
+                                  MEMU_SELECT_CENTER_X);
+            if ((found == 0U) || (x_error < best_x_error)) {
+                best_x_error = x_error;
                 found = 1U;
             }
         }
         if (found != 0U) {
             best_found = 0U;
             best_index = 0U;
-            best_x_error = 0;
+            best_y = 0;
             for (index = 0U; index < target_count; index++) {
                 if (MEMU_IsSelectable(&targets[index], respect_lock) == 0U) continue;
                 if ((clean_exists != 0U) &&
@@ -1244,13 +1286,15 @@ static uint8_t MEMU_FindSecondaryTarget(const CAM_Target *targets,
                 if ((isolated_exists != 0U) &&
                     (MEMU_TargetIsolationPx(targets, target_count, index) <
                      (int32_t)MEMU_ISOLATED_MIN_PX)) continue;
-                if (targets[index].y < (best_y - MEMU_GREEN_Y_TIE_PX)) continue;
 
                 x_error = MEMU_AbsI32(targets[index].x -
-                                      MEMU_TARGET_ALIGN_CENTER_X);
-                if ((best_found == 0U) || (x_error < best_x_error)) {
+                                      MEMU_SELECT_CENTER_X);
+                if (x_error > (best_x_error + (int32_t)MEMU_GREEN_X_TIE_PX)) {
+                    continue;
+                }
+                if ((best_found == 0U) || (targets[index].y > best_y)) {
                     best_index = index;
-                    best_x_error = x_error;
+                    best_y = targets[index].y;
                     best_found = 1U;
                 }
             }
@@ -1378,6 +1422,8 @@ HAL_StatusTypeDef MEMU_Init(void)
     g_inspection_success_count = 0U;
     g_inspection_orange_success_count = 0U;
     g_search_spin_start_tick = 0U;
+    g_adjust_settle_active = 0U;
+    g_adjust_settle_tick = 0U;
     g_captured_is_casualty = 0U;
     g_blue_knock_count = 0U;
     g_blue_knock_forward_mm = MEMU_BLUE_KNOCK_DEFAULT_MM;
@@ -1692,8 +1738,9 @@ void MEMU_Run(void)
                     int32_t pair_max_y;
                     int32_t near_distance_mm;
 
-                    if (g_camera_targets[other_index].type ==
-                        (int32_t)MEMU_BLUE_TARGET_TYPE) {
+                    /* 蓝色撞开只配对"本轮允许的物料类型"（首轮绿、第二轮橙、之后绿/橙/黑）。 */
+                    if (MEMU_IsRoundTargetType(
+                            g_camera_targets[other_index].type) == 0U) {
                         continue;
                     }
                     if ((MEMU_AbsI32(g_camera_targets[blue_index].x -
@@ -1724,17 +1771,17 @@ void MEMU_Run(void)
                 }
             }
             /*
-             * 撞散判定：画面里只要 >=2 个非蓝物料（不管它们孤不孤立），
-             * 并且至少有一个已经足够近（y >= MEMU_SMASH_MIN_Y，能撞到），
-             * 就先去"低头撞散"；撞完/撞满次数后再选目标，选目标时孤立优先。
+             * 撞散判定：画面里只要 >=2 个"本轮允许的物料"（首轮只数绿、第二轮只数橙、
+             * 之后绿/橙/黑都数；不管它们孤不孤立），并且至少有一个已经足够近
+             * （y >= MEMU_SMASH_MIN_Y，能撞到），就先去"低头撞散"；
+             * 撞完/撞满次数后再选目标（选目标时同样按轮次颜色优先）。
              */
             nonblue_target_count = 0U;
             smash_max_y = 0;
             smash_target_x = (int32_t)MEMU_FIELD_IMAGE_CENTER_X;
             smash_distance_mm = 0;
             for (index = 0U; index < camera_target_count; index++) {
-                if (g_camera_targets[index].type ==
-                    (int32_t)MEMU_BLUE_TARGET_TYPE) {
+                if (MEMU_IsRoundTargetType(g_camera_targets[index].type) == 0U) {
                     continue;
                 }
                 nonblue_target_count++;
@@ -1925,11 +1972,26 @@ void MEMU_Run(void)
 
         case RESCUE_WAIT_TARGET_ADJUST:
             if (Drive_GetState() == DRIVE_STATE_ERROR) {
+                g_adjust_settle_active = 0U;
                 MEMU_RescueFail();
             } else if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
-                /* 每次转动或小步移动结束后，必须用停稳后的新帧重新判断。 */
-                g_rescue_last_frame_sequence = CAM_FrameSequence;
-                g_rescue_state = RESCUE_TRACKING;
+                if (g_adjust_settle_active == 0U) {
+                    /*
+                     * 刚停稳：先进入画面稳定窗口，窗口内收到的帧可能是
+                     * 移动途中拍的，全部丢弃不用。
+                     */
+                    g_adjust_settle_active = 1U;
+                    g_adjust_settle_tick = now;
+                } else if ((uint32_t)(now - g_adjust_settle_tick) >=
+                           MEMU_ADJUST_SETTLE_MS) {
+                    /*
+                     * 窗口结束：丢弃窗口内收到/正在处理的帧，用窗口结束后
+                     * 到达的新帧重新判断（TRACKING 会等下一帧再动作）。
+                     */
+                    g_adjust_settle_active = 0U;
+                    g_rescue_last_frame_sequence = CAM_FrameSequence;
+                    g_rescue_state = RESCUE_TRACKING;
+                }
             }
             break;
 

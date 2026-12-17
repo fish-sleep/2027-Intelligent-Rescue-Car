@@ -13,13 +13,13 @@ extern "C" {
 #define SERVO_MIN_PULSE_US   500U
 #define SERVO_MAX_PULSE_US   2500U
 #define SERVO_1_INITIAL_ANGLE_DEG 70.0f  /* PA6，摄像头 Y 轴：搜索 70°，低头复检 45° */
-#define SERVO_2_INITIAL_ANGLE_DEG 50.0f  /* PE13，机械框：抬起 0°，闭合 50° */
+#define SERVO_2_INITIAL_ANGLE_DEG 50.0f  /* PE13，夹爪：合拢 50°（单舵机连杆同步两片爪） */
 #define SERVO_UPDATE_PERIOD_MS 20U
 #define SERVO_GIMBAL_SLEW_RATE_DEG_S 25.0f
 #define SERVO_GATE_SLEW_RATE_DEG_S   60.0f
 
 /**
- * @brief 启动两路 PWM，并将摄像头 Y 轴和机械框分别初始化为 60、50 度。
+ * @brief 启动两路 PWM，并将摄像头 Y 轴和夹爪分别初始化为 70、50 度。
  * @retval HAL_OK 全部通道启动成功。
  * @retval HAL_ERROR 至少一个通道启动失败。
  */

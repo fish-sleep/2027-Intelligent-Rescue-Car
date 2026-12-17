@@ -36,6 +36,7 @@
 #include "CAM.h"
 #include "Menu.h"
 /* USER CODE END PTD */
+
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
 /* 上电后先执行原有去中心及机械框动作。 */
@@ -137,6 +138,20 @@ int main(void)
 	if (CAM_Init() != HAL_OK)
 	{
 		Error_Handler();
+	}
+
+	/*
+	 * 上电后、进入任何 while 循环之前只发一次：
+	 * 读 PE7(Mode_Pin) 电平，低电平发 "RED"，高电平发 "BLUE"，
+	 * 通知摄像头本次要识别的场地。
+	 */
+	if (HAL_GPIO_ReadPin(Mode_GPIO_Port, Mode_Pin) == GPIO_PIN_RESET)
+	{
+		(void)CAM_SendCommand("RED");
+	}
+	else
+	{
+		(void)CAM_SendCommand("BLUE");
 	}
 
 	/* 初始化两个舵机：PA6 摄像头 Y 轴=70°、PE13 机械框=50°。 */

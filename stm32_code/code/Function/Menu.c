@@ -206,7 +206,7 @@ typedef enum {
 #define MEMU_CAPTURE_FRAME_CLOSE_DEG       (50.0f)
 #define MEMU_SERVO_SETTLE_MS               (500U)
 #define MEMU_INSPECTION_MAX_FRAMES         (10U)
-#define MEMU_INSPECTION_REQUIRED_FRAMES    (3U)
+#define MEMU_INSPECTION_REQUIRED_FRAMES    (7U)
 /* 摄像头俯仰角度宏已统一挪到 main.h 的"舵机角度调试区"（MAIN_CAMERA_Y_*）。 */
 #define MEMU_CONFIRM_FRAME_OPEN_DEG         (0.0f)
 #define MEMU_CONFIRM_FRAME_OPEN_HOLD_MS     (200U)
@@ -282,7 +282,7 @@ typedef enum {
  * 投放动作：开框 -> 前进 PUSH 推进去 -> 后退 BACK_OFF -> 闭框 -> 倒车 RETREAT。
  * 推进距离 80mm：之前 50mm 推得不够深，物料容易留在框口。
  */
-#define MEMU_FIELD_PUSH_FORWARD_MM         (100.0f)
+#define MEMU_FIELD_PUSH_FORWARD_MM         (60.0f)
 #define MEMU_FIELD_BACK_OFF_MM             (150.0f)
 #define MEMU_FIELD_RETREAT_MM              (200.0f)
 #define MEMU_RAD_PER_DEG                   (0.017453292519943295f)
@@ -290,6 +290,13 @@ typedef enum {
 #define MEMU_CAPTURED_COMMAND              "CHANGDI"
 
 volatile uint8_t START_FLAG = 0U;
+/*
+ * 已成功投放的物料数（每完成一次"推进到位"加 1），用来区分轮次：
+ *   0 → 第 1 轮：只抓一个绿色；
+ *   1 → 第 2 轮：只抓橙色；
+ *   >=2 → 第 3 轮起：绿色、橙色都可以（沿用原规则）。
+ */
+static uint8_t g_delivered_count = 0U;
 
 static MEMU_RescueState g_rescue_state = RESCUE_STOPPED;
 static CAM_Target g_rescue_target;
@@ -1110,10 +1117,20 @@ static uint8_t MEMU_TargetMatchesSecondaryLock(int32_t target_type)
     return 0U;
 }
 
-/* 第二轮候选允许条件：排除蓝色；有类别锁定时只允许锁定类别。 */
+/* 第 2 轮（刚完成第 1 次投放）：只允许橙色候选。 */
+static uint8_t MEMU_IsRound2OrangeOnly(void)
+{
+    return (uint8_t)((START_FLAG != 0U) && (g_delivered_count == 1U));
+}
+
+/* 第二轮候选允许条件：排除蓝色；第 2 轮只允许橙色；有类别锁定时只允许锁定类别。 */
 static uint8_t MEMU_IsSelectable(const CAM_Target *target, uint8_t respect_lock)
 {
     if (target->type == (int32_t)MEMU_BLUE_TARGET_TYPE) {
+        return 0U;
+    }
+    if ((MEMU_IsRound2OrangeOnly() != 0U) &&
+        (target->type != (int32_t)MEMU_ORANGE_TARGET_TYPE)) {
         return 0U;
     }
     if ((respect_lock != 0U) &&
@@ -1131,7 +1148,8 @@ static uint8_t MEMU_IsSelectable(const CAM_Target *target, uint8_t respect_lock)
  *   3) 橙色最优先（有非黑名单的橙色候选时只在橙色里选）；
  *   4) 孤立优先（在没有橙色的前提下，存在离其它目标足够远的候选时，
  *      只在孤立候选里选）；
- *   5) 离副窗口中心最近者。
+ *   5) 先 y 后 x（与首轮绿色一致）：先取 y 最大者，y 与最大者相差
+ *      <= MEMU_GREEN_Y_TIE_PX 的视为同一档，档内选 x 离对准中心 305 最近的。
  * pass0 找不到就把类别锁定清掉、再按同样的规则找一次（原逻辑）。
  */
 static uint8_t MEMU_FindSecondaryTarget(const CAM_Target *targets,
@@ -1145,18 +1163,16 @@ static uint8_t MEMU_FindSecondaryTarget(const CAM_Target *targets,
     uint8_t clean_exists;
     uint8_t orange_exists;
     uint8_t isolated_exists;
-    int32_t center_x;
-    int32_t center_y;
-    int32_t score;
-    int32_t best_score;
+    uint8_t best_found;
+    uint8_t best_index;
+    int32_t best_y;
+    int32_t best_x_error;
+    int32_t x_error;
 
     if ((targets == NULL) || (selected_target == NULL) ||
         (target_count == 0U)) {
         return 0U;
     }
-
-    center_x = (MEMU_SECONDARY_X_MIN + MEMU_SECONDARY_X_MAX) / 2;
-    center_y = (MEMU_SECONDARY_Y_MIN + MEMU_SECONDARY_Y_MAX) / 2;
 
     for (pass = 0U; pass < 2U; pass++) {
         respect_lock = (uint8_t)((pass == 0U) ? 1U : 0U);
@@ -1191,8 +1207,15 @@ static uint8_t MEMU_FindSecondaryTarget(const CAM_Target *targets,
             }
         }
 
+        /*
+         * 选目标规则（与首轮绿色一致：先 y 后 x，只是候选已经过
+         * "类别锁/黑名单/橙色优先/孤立优先"筛选）：
+         *   第一遍：找候选里最大 y（y 越大离车越近，优先级最高）；
+         *   第二遍：y 与最大者相差 <= MEMU_GREEN_Y_TIE_PX 的视为"距离差不多"
+         *           同一档，档内再选 x 离对准中心 305 最近的。
+         */
         found = 0U;
-        best_score = 0;
+        best_y = 0;
         for (index = 0U; index < target_count; index++) {
             if (MEMU_IsSelectable(&targets[index], respect_lock) == 0U) continue;
             if ((clean_exists != 0U) &&
@@ -1203,15 +1226,39 @@ static uint8_t MEMU_FindSecondaryTarget(const CAM_Target *targets,
                 (MEMU_TargetIsolationPx(targets, target_count, index) <
                  (int32_t)MEMU_ISOLATED_MIN_PX)) continue;
 
-            score = MEMU_AbsI32(targets[index].x - center_x) +
-                    MEMU_AbsI32(targets[index].y - center_y);
-            if ((found == 0U) || (score < best_score)) {
-                *selected_target = targets[index];
-                best_score = score;
+            if ((found == 0U) || (targets[index].y > best_y)) {
+                best_y = targets[index].y;
                 found = 1U;
             }
         }
-        if (found != 0U) return 1U;
+        if (found != 0U) {
+            best_found = 0U;
+            best_index = 0U;
+            best_x_error = 0;
+            for (index = 0U; index < target_count; index++) {
+                if (MEMU_IsSelectable(&targets[index], respect_lock) == 0U) continue;
+                if ((clean_exists != 0U) &&
+                    (MEMU_BlacklistHit(&targets[index]) != 0U)) continue;
+                if ((orange_exists != 0U) &&
+                    (targets[index].type != (int32_t)MEMU_ORANGE_TARGET_TYPE)) continue;
+                if ((isolated_exists != 0U) &&
+                    (MEMU_TargetIsolationPx(targets, target_count, index) <
+                     (int32_t)MEMU_ISOLATED_MIN_PX)) continue;
+                if (targets[index].y < (best_y - MEMU_GREEN_Y_TIE_PX)) continue;
+
+                x_error = MEMU_AbsI32(targets[index].x -
+                                      MEMU_TARGET_ALIGN_CENTER_X);
+                if ((best_found == 0U) || (x_error < best_x_error)) {
+                    best_index = index;
+                    best_x_error = x_error;
+                    best_found = 1U;
+                }
+            }
+            if (best_found != 0U) {
+                *selected_target = targets[best_index];
+                return 1U;
+            }
+        }
         if (g_secondary_lock_type == MEMU_SECONDARY_LOCK_NONE) break;
         g_secondary_lock_type = MEMU_SECONDARY_LOCK_NONE;
     }
@@ -1325,6 +1372,7 @@ HAL_StatusTypeDef MEMU_Init(void)
     /* 中心坐标由 main.c 设置，这里只初始化摄像头和后续流程。 */
     /* 新一轮任务从物资识别阶段开始，恢复按距离自动调速。 */
     START_FLAG = 0U;
+    g_delivered_count = 0U;
     g_secondary_lock_type = MEMU_SECONDARY_LOCK_NONE;
     g_inspection_frame_count = 0U;
     g_inspection_success_count = 0U;
@@ -1596,20 +1644,34 @@ void MEMU_Run(void)
                                                      &green_target_count,
                                                      &first_green_x_first_adjust);
             if (START_FLAG != 0U) {
-                secondary_group_available = (uint8_t)(
-                    (frame_green_count != 0U) ||
-                    (frame_orange_count != 0U) ||
-                    (frame_black_count != 0U));
-                /*
-                 * 第二轮起只判断窗口内的目标组合；窗口外目标不再阻止框取。
-                 * 只要 X=260～330、Y=260～330 内存在允许组合即可执行。
-                 */
-                search_target_available = MEMU_IsAllowedTargetGroup(
-                    secondary_target_count,
-                    secondary_green_count,
-                    secondary_orange_count,
-                    secondary_black_count,
-                    secondary_blue_count);
+                if (MEMU_IsRound2OrangeOnly() != 0U) {
+                    /*
+                     * 第 2 轮只抓橙色：画面里有橙色才算"有可用目"；
+                     * 窗口内也必须是纯橙（混了绿/黑/蓝都算不可抓）。
+                     */
+                    secondary_group_available = (uint8_t)(frame_orange_count != 0U);
+                    search_target_available = (uint8_t)(
+                        (secondary_target_count != 0U) &&
+                        (secondary_orange_count == secondary_target_count) &&
+                        (secondary_green_count == 0U) &&
+                        (secondary_black_count == 0U) &&
+                        (secondary_blue_count == 0U));
+                } else {
+                    secondary_group_available = (uint8_t)(
+                        (frame_green_count != 0U) ||
+                        (frame_orange_count != 0U) ||
+                        (frame_black_count != 0U));
+                    /*
+                     * 第二轮起只判断窗口内的目标组合；窗口外目标不再阻止框取。
+                     * 只要 X=260～330、Y=260～330 内存在允许组合即可执行。
+                     */
+                    search_target_available = MEMU_IsAllowedTargetGroup(
+                        secondary_target_count,
+                        secondary_green_count,
+                        secondary_orange_count,
+                        secondary_black_count,
+                        secondary_blue_count);
+                }
             } else {
                 search_target_available = target_found;
             }
@@ -2196,8 +2258,17 @@ void MEMU_Run(void)
                     inspection_success = (uint8_t)(
                         (inspection_target_count == 1U) &&
                         (inspection_green_count == 1U));
+                } else if (MEMU_IsRound2OrangeOnly() != 0U) {
+                    /* 第 2 轮只接受纯橙（且画面中不能有蓝色）。 */
+                    inspection_success = (uint8_t)(
+                        (inspection_target_count != 0U) &&
+                        (inspection_orange_count == inspection_target_count) &&
+                        (inspection_green_count == 0U) &&
+                        (inspection_black_count == 0U) &&
+                        (inspection_blue_count == 0U) &&
+                        (frame_blue_count == 0U));
                 } else {
-                    /* 第二轮及以后按复检窗口统计组合，但画面中任意蓝色都判失败。 */
+                    /* 第三轮及以后按复检窗口统计组合，但画面中任意蓝色都判失败。 */
                     inspection_success = MEMU_IsAllowedTargetGroup(
                         inspection_target_count,
                         inspection_green_count,
@@ -2512,6 +2583,9 @@ void MEMU_Run(void)
             } else if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
                 /* 第一轮投放完成，之后按后续轮次的规则搜索物资。 */
                 START_FLAG = 1U;
+                if (g_delivered_count < 0xFFU) {
+                    g_delivered_count++;
+                }
                 if (MEMU_MoveBackward(MEMU_FIELD_BACK_OFF_MM) == HAL_OK) {
                     g_rescue_state = RESCUE_FIELD_BACK_OFF;
                 } else {

@@ -67,6 +67,8 @@ void Error_Handler(void);
 #define IMU_RX_GPIO_Port GPIOA
 #define Pitch_Pin GPIO_PIN_6
 #define Pitch_GPIO_Port GPIOA
+#define Mode_Pin GPIO_PIN_7
+#define Mode_GPIO_Port GPIOE
 #define Yaw_Pin GPIO_PIN_13
 #define Yaw_GPIO_Port GPIOE
 #define CAM_TX_Pin GPIO_PIN_10
@@ -93,7 +95,7 @@ void Error_Handler(void);
 #define MAIN_CAMERA_Y_SERVO_INDEX          (1U)
 #define MAIN_CAMERA_Y_SEARCH_DEG           (70.0f)  /* 搜索/正常行驶的抬头角度 */
 #define MAIN_CAMERA_Y_INSPECTION_DEG       (45.0f)  /* 低头复检角度 */
-#define MAIN_CAMERA_Y_FIELD_DEG            (70.0f)  /* 场地模式俯仰角度 */
+#define MAIN_CAMERA_Y_FIELD_DEG            (80.0f)  /* 场地模式俯仰角度 */
 #define MAIN_CAMERA_Y_SMASH_DEG            (60.0f)  /* 成簇撞散的低头角度 */
 
 /* USER CODE END Private defines */

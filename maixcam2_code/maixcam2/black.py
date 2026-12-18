@@ -36,9 +36,10 @@ def _cfg(name, default):
 CAM_W, CAM_H = 640, 480        # 相机画面尺寸
 
 BLACK_LAB = _cfg("BLACK_LAB", (0, 30, 0, 20, -5, 40))
-BLACK_PIXELS_MIN = _cfg("BLACK_PIXELS_MIN", 120)
+BLACK_PIXELS_MIN = _cfg("BLACK_PIXELS_MIN", 300)
+BLACK_PIXELS_MAX = _cfg("BLACK_PIXELS_MAX", 20000)
 BLACK_NEAR_RED_MARGIN = _cfg("BLACK_NEAR_RED_MARGIN", 0.15)
-RED_LAB = _cfg("RED_LAB", (20, 75, 50, 80, 20, 58))
+RED_LAB = _cfg("RED_LAB", (12, 65, 28, 75, 8, 45))
 RED_PIXELS_MIN = _cfg("RED_PIXELS_MIN", 300)
 
 ZONE_MIN_FILL = _cfg("ZONE_MIN_FILL", 0.30)
@@ -50,12 +51,14 @@ ZONE_MAX_JUMP_PX = _cfg("ZONE_MAX_JUMP_PX", 140)
 # =================================================================
 
 
-def blob_ok(blob, min_pixels, width, height, min_fill=None):
+def blob_ok(blob, min_pixels, width, height, min_fill=None, max_pixels=None):
     """空间滤波:面积、最小尺寸、填充率、超大框。"""
     if min_fill is None:
         min_fill = ZONE_MIN_FILL
     area = blob.pixels()
     if area < min_pixels:
+        return False
+    if max_pixels is not None and area > max_pixels:
         return False
     if blob.w() < 6 or blob.h() < 6:
         return False
@@ -67,11 +70,13 @@ def blob_ok(blob, min_pixels, width, height, min_fill=None):
     return True
 
 
-def collect_blobs(frame, lab, min_pixels, width, height, min_fill=None, merge=True):
+def collect_blobs(frame, lab, min_pixels, width, height, min_fill=None, merge=True,
+                  max_pixels=None):
     """按阈值找块并做空间滤波。merge=False 时不合并相邻块(拆左右红块用)。"""
     blobs = frame.find_blobs([lab], roi=[0, 0, width, height],
                              pixels_threshold=min_pixels, merge=merge)
-    return [b for b in blobs if blob_ok(b, min_pixels, width, height, min_fill)]
+    return [b for b in blobs
+            if blob_ok(b, min_pixels, width, height, min_fill, max_pixels)]
 
 
 def near_red(blob, red, margin):
@@ -192,30 +197,38 @@ class ZoneFilter:
         return (self.cls, int(self.x), int(self.y), int(self.w), int(self.h))
 
 
-def detect_black(frame, width, height, black_filter, now=None):
-    """找红色(用于门限)和黑色,画框并返回滤波后的黑块 (x,y,w,h) 或 None。"""
+def detect_black(frame, width, height, black_filter, now=None,
+                 field_lab=None, field_pixels_min=None):
+    """找场地色块(用于门限)和黑色,画框并返回滤波后的黑块 (x,y,w,h) 或 None。
+
+    field_lab 默认红色,模式 2 切到蓝色场地时由调用方传入 BLUE_LAB。
+    """
     if now is None:
         now = time.monotonic()
+    if field_lab is None:
+        field_lab = RED_LAB
+    if field_pixels_min is None:
+        field_pixels_min = RED_PIXELS_MIN
 
-    red_blobs = collect_blobs(frame, RED_LAB, RED_PIXELS_MIN, width, height)
-    red = max(red_blobs, key=lambda b: b.pixels()) if red_blobs else None
+    field_blobs = collect_blobs(frame, field_lab, field_pixels_min, width, height)
+    field = max(field_blobs, key=lambda b: b.pixels()) if field_blobs else None
 
     black_blobs = collect_blobs(frame, BLACK_LAB, BLACK_PIXELS_MIN, width, height,
-                                ZONE_MIN_FILL_BLACK)
-    if red is None:
-        # 没有红框就不认黑:只识别"红框内"的黑色
+                                ZONE_MIN_FILL_BLACK, max_pixels=BLACK_PIXELS_MAX)
+    if field is None:
+        # 没有场地色块就不认黑:只识别"场地色块内"的黑色
         black_blobs = []
     else:
         black_blobs = [b for b in black_blobs
-                       if near_red(b, red, BLACK_NEAR_RED_MARGIN)]
+                       if near_red(b, field, BLACK_NEAR_RED_MARGIN)]
 
     # ---- 画原始候选(调试用,默认关闭,只留最终绿框)----
     if SHOW_RAW_CANDIDATES:
-        if red is not None:
-            frame.draw_rect(red.x(), red.y(), red.w(), red.h(),
+        if field is not None:
+            frame.draw_rect(field.x(), field.y(), field.w(), field.h(),
                             color=image.Color.from_rgb(255, 0, 0), thickness=2)
-            frame.draw_string(red.x(), max(0, red.y() - 18),
-                              "RED {}px".format(red.pixels()),
+            frame.draw_string(field.x(), max(0, field.y() - 18),
+                              "FIELD {}px".format(field.pixels()),
                               color=image.Color.from_rgb(255, 80, 80))
         for blob in black_blobs:
             frame.draw_rect(blob.x(), blob.y(), blob.w(), blob.h(),
@@ -344,8 +357,8 @@ def main():
     print("屏幕: {}x{}  画面: {}x{}".format(
         screen.width(), screen.height(), CAM_W, CAM_H))
     print("BLACK_LAB = {}".format(BLACK_LAB))
-    print("BLACK_PIXELS_MIN = {}  fill>={:.2f}  hits>={}  hold={}ms  smooth={}".format(
-        BLACK_PIXELS_MIN, ZONE_MIN_FILL, ZONE_MIN_HITS, ZONE_HOLD_MS, ZONE_SMOOTH))
+    print("BLACK_PIXELS_MIN = {}  MAX = {}  fill>={:.2f}  hits>={}  hold={}ms  smooth={}".format(
+        BLACK_PIXELS_MIN, BLACK_PIXELS_MAX, ZONE_MIN_FILL, ZONE_MIN_HITS, ZONE_HOLD_MS, ZONE_SMOOTH))
 
     black_filter = BlackFilter()
     last_print = 0.0
@@ -369,12 +382,13 @@ def main():
                 color=yellow, scale=2, thickness=2)
             frame.draw_string(
                 6, 26,
-                "LAB {}  MIN {}px".format(BLACK_LAB, BLACK_PIXELS_MIN),
+                "LAB {}  AREA {}~{}px".format(BLACK_LAB, BLACK_PIXELS_MIN, BLACK_PIXELS_MAX),
                 color=white, scale=2, thickness=2)
         else:
             frame.draw_string(6, 6, "NO BLACK", color=yellow, scale=2, thickness=2)
             frame.draw_string(
-                6, 26, "LAB {}  MIN {}px".format(BLACK_LAB, BLACK_PIXELS_MIN),
+                6, 26,
+                "LAB {}  AREA {}~{}px".format(BLACK_LAB, BLACK_PIXELS_MIN, BLACK_PIXELS_MAX),
                 color=white, scale=2, thickness=2)
 
         # 左下角二值化预览(只按黑色阈值)

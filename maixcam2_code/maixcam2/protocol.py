@@ -7,8 +7,9 @@
 ``x``、``y`` 是目标中心点的像素坐标,``d`` 是该目标的测距距离(毫米);0 表示未知。
 投放区帧使用两种格式:
 ``(t,x,y,line)`` 和左右合并的 ``(11,xL,yL,0,12,xR,yR,0)``;
-``t``:红色投放区=1、黑色边界=2、左侧红色=11、右侧红色=12,
+``t``:场地色块=1、黑色边界=2、左侧场地=11、右侧场地=12,
 ``line`` 同样是标定后的距离(毫米);0 表示未知。任一侧缺失时输出 ``(0)``。
+场地颜色由串口 ``RED`` / ``BLUE`` 选择,大小写不敏感。
 """
 
 from __future__ import annotations
@@ -26,13 +27,15 @@ CLASS_NAMES = (
 # 这里把模型类别索引映射为串口协议约定的目标类型编号。
 CLASS_TYPES = (1, 3, 2, 4)
 TYPE_TO_NAME = dict(zip(CLASS_TYPES, CLASS_NAMES))  # 类型编号 -> 类别名,供解码校验
-ZONE_TYPES = (1, 2, 11, 12)  # 红色投放区=1, 黑色边界=2, 左侧红色=11, 右侧红色=12
+ZONE_TYPES = (1, 2, 11, 12)  # 场地色块=1, 黑色边界=2, 左侧场地=11, 右侧场地=12
 MODE_COMMANDS = (b"WULIAO", b"CHANGDI")  # 上位机下发的模式切换命令
+FIELD_COLOR_COMMANDS = (b"RED", b"BLUE")  # 抽签决定的场地颜色,大小写不敏感
+COMMANDS = MODE_COMMANDS + FIELD_COLOR_COMMANDS  # 串口需要识别的全部命令
 TARGET_FIELDS = 4  # 每个目标占 类型,x,y,测距 共四个字段
 
 
 class CommandParser:
-    """从被拆分或粘连的 UART 字节流中提取模式命令。"""
+    """从被拆分或粘连的 UART 字节流中提取模式/场地颜色命令。"""
 
     def __init__(self) -> None:
         self._buffer = b""  # 未消费的字节缓存,用于处理命令被拆包的情况
@@ -47,7 +50,7 @@ class CommandParser:
             # 找出缓存中所有已完整出现的命令及其位置
             matches = [
                 (self._buffer.find(command), command)
-                for command in MODE_COMMANDS
+                for command in COMMANDS
                 if self._buffer.find(command) >= 0
             ]
             if matches:
@@ -59,10 +62,10 @@ class CommandParser:
 
             # 没有完整命令:只保留可能是某命令前缀的尾部字节,其余丢弃
             keep = 0
-            maximum = min(len(self._buffer), max(map(len, MODE_COMMANDS)) - 1)
+            maximum = min(len(self._buffer), max(map(len, COMMANDS)) - 1)
             for length in range(1, maximum + 1):
                 suffix = self._buffer[-length:]
-                if any(command.startswith(suffix) for command in MODE_COMMANDS):
+                if any(command.startswith(suffix) for command in COMMANDS):
                     keep = length
             self._buffer = self._buffer[-keep:] if keep else b""
             break

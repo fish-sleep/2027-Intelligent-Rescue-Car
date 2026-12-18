@@ -25,8 +25,8 @@ SCORE_OUTPUT = "/model.23/Sigmoid_output_0"  # 各 anchor 类别得分输出的�
 STRIDES = (8, 16, 32)  # YOLO11 三个检测头的下采样步长
 MAX_NMS_CANDIDATES = 300  # 进入 NMS 的最大候选框数,控制计算量
 MODE_TARGET = 1  # 模式 1:目标(物资/伤员/危险品)检测
-MODE_ZONE = 2  # 模式 2:红色投放区(t=1) + 黑色边界(t=2);收到 B 后改为左=11/右=12
-START_IN_ZONE_MODE = 0  # 开机是否直接进入模式 2(1=开机就红/黑识别,0=先停在模式 1)
+MODE_ZONE = 2  # 模式 2:当前场地色块(红/蓝) + 黑色边界;输出左=11/右=12
+START_IN_ZONE_MODE = 0  # 开机是否直接进入模式 2(1=开机就场地色/黑识别,0=先停在模式 1)
 
 
 class Detection:
@@ -229,8 +229,8 @@ def validate_detector(detector, expected_labels, target_detector=None):
     return labels
 
 
-def draw_mode_indicator(frame, mode):
-    """在画面左上角绘制当前模式编号(1=目标, 2=投放区)。"""
+def draw_mode_indicator(frame, mode, field_color="blue"):
+    """在画面左上角绘制当前模式和场地颜色(1=目标, 2=投放区)。"""
     frame.draw_rect(0, 0, 48, 48, color=image.Color.from_rgb(0, 0, 0), thickness=-1)
     frame.draw_string(
         12,
@@ -239,62 +239,563 @@ def draw_mode_indicator(frame, mode):
         color=image.Color.from_rgb(255, 255, 255),
         scale=2,
     )
+    is_blue = str(field_color).lower() == "blue"
+    field_name = "BLUE" if is_blue else "RED"
+    field_rgb = (0, 160, 255) if is_blue else (255, 60, 60)
+    frame.draw_rect(52, 0, 104, 48, color=image.Color.from_rgb(0, 0, 0), thickness=-1)
+    frame.draw_string(
+        62,
+        10,
+        field_name,
+        color=image.Color.from_rgb(*field_rgb),
+        scale=2,
+    )
 
 
-def _zone_rects(frame, width, height):
-    """收集场地色块(红垫 t=1/11/12 与黑线 t=2)的外接框,作为模式 1 排除区域。
+def _ring_points(x0, y0, x1, y1, offset):
+    """目标框外一圈的采样点:每边 3 点(25%/50%/75%) + 4 个角,共 16 点。"""
+    points = []
+    for frac in (0.25, 0.5, 0.75):
+        points.append((x0 + (x1 - x0) * frac, y0 - offset))
+        points.append((x0 + (x1 - x0) * frac, y1 + offset))
+        points.append((x0 - offset, y0 + (y1 - y0) * frac))
+        points.append((x1 + offset, y0 + (y1 - y0) * frac))
+    points.extend((
+        (x0 - offset, y0 - offset),
+        (x1 + offset, y0 - offset),
+        (x0 - offset, y1 + offset),
+        (x1 + offset, y1 + offset),
+    ))
+    return points
 
-    复用 black.py 的空间滤波;红黑两类阈值和场地模式完全一致,
-    保证"模式 2/3 认为的场地"和"模式 1 排除的场地"是同一块区域。
+
+def _field_thresholds(field_color):
+    """按当前场地颜色返回 (场色阈值, 场色最小像素, 严格场色阈值)。"""
+    if str(field_color).lower() == "blue":
+        return config.BLUE_LAB, config.BLUE_PIXELS_MIN, config.ZONE_MAT_BLUE_LAB
+    return config.RED_LAB, config.RED_PIXELS_MIN, config.ZONE_MAT_RED_LAB
+
+
+def _field_mat_rects(frame, width, height, field_color="blue"):
+    """用严格场地色阈值找场地外接框，作为场地排除的补充判据。
+
+    只用于模式 1 的场地排除，不改动模式 2 的场色阈值；这样橙色(红场)
+    或蓝色物料(蓝场)不会因为与场地色重叠而生成假场地。
     """
     rects = []
-    for lab, min_px, fill in (
-        (config.RED_LAB, config.RED_PIXELS_MIN, None),  # 红垫/左右红块
-        (config.BLACK_LAB, config.BLACK_PIXELS_MIN, config.ZONE_MIN_FILL_BLACK),  # 黑线
+    if not getattr(config, "ZONE_MAT_EXCLUDE_ENABLE", 1):
+        return rects
+    _, _, strict_lab = _field_thresholds(field_color)
+    for blob in black.collect_blobs(
+        frame,
+        strict_lab,
+        config.ZONE_MAT_MIN_PIXELS,
+        width,
+        height,
+        merge=False,
     ):
-        for b in black.collect_blobs(frame, lab, min_px, width, height, fill):
-            rects.append((b.x(), b.y(), b.x() + b.w(), b.y() + b.h()))
+        rects.append((
+            blob.x(),
+            blob.y(),
+            blob.x() + blob.w(),
+            blob.y() + blob.h(),
+        ))
     return rects
 
 
-def _in_zone(center_x, center_y, rects, margin):
-    """目标中心是否落在任一场地区域(外接框外扩 margin)内。"""
-    for x0, y0, x1, y1 in rects:
-        if x0 - margin <= center_x <= x1 + margin and y0 - margin <= center_y <= y1 + margin:
+def _target_center_in_rects(target, rects, margin):
+    center_x = int(round(target.x + target.w / 2))
+    center_y = int(round(target.y + target.h / 2))
+    for rx0, ry0, rx1, ry1 in rects:
+        if (rx0 - margin <= center_x <= rx1 + margin
+                and ry0 - margin <= center_y <= ry1 + margin):
             return True
     return False
 
 
-def detect_targets(detector, frame, distance_estimator):
+def _target_overlap_ratio(target, rects):
+    """目标框与场地框的最大重叠面积 / 目标框面积。"""
+    if not rects:
+        return 0.0
+    tx0 = float(target.x)
+    ty0 = float(target.y)
+    tx1 = tx0 + max(1.0, float(target.w))
+    ty1 = ty0 + max(1.0, float(target.h))
+    target_area = max(1.0, (tx1 - tx0) * (ty1 - ty0))
+    best = 0.0
+    for rx0, ry0, rx1, ry1 in rects:
+        ix0 = max(tx0, float(rx0))
+        iy0 = max(ty0, float(ry0))
+        ix1 = min(tx1, float(rx1))
+        iy1 = min(ty1, float(ry1))
+        if ix1 <= ix0 or iy1 <= iy0:
+            continue
+        ratio = ((ix1 - ix0) * (iy1 - iy0)) / target_area
+        if ratio > best:
+            best = ratio
+    return best
+
+
+def _target_is_in_field(frame, target, target_boxes, width, height, mat_rects=None,
+                        field_color="blue"):
+    """目标是否在场地内。
+
+    优先判断目标中心是否落入严格场地色外接框(含余量)，否则再看目标框外
+    两圈采样点是否主要落在当前场地色/黑色上。
+    """
+    if mat_rects:
+        margin = int(getattr(config, "ZONE_MAT_EXCLUDE_MARGIN_PX", 20))
+        if _target_center_in_rects(target, mat_rects, margin):
+            return True
+        if _target_overlap_ratio(target, mat_rects) >= config.ZONE_MAT_OVERLAP_MIN:
+            return True
+
+    pad = max(1, int(config.ZONE_RING_MARGIN_PX))
+    x0 = int(target.x)
+    y0 = int(target.y)
+    x1 = int(target.x + target.w)
+    y1 = int(target.y + target.h)
+    field_pixels = 0
+    strict_field_pixels = 0
+    black_pixels = 0
+    total = 0
+    field_lab, _, strict_lab = _field_thresholds(field_color)
+    field_min, field_max, field_a_min, field_a_max, field_b_min, field_b_max = field_lab
+    strict_min, strict_max, strict_a_min, strict_a_max, strict_b_min, strict_b_max = strict_lab
+    blk_min, blk_max, blk_a_min, blk_a_max, blk_b_min, blk_b_max = config.BLACK_LAB
+    for offset in (pad, pad * 2):
+        for fx, fy in _ring_points(x0, y0, x1, y1, offset):
+            px = int(round(fx))
+            py = int(round(fy))
+            if px < 0 or py < 0 or px >= width or py >= height:
+                continue
+            covered = False
+            for bx0, by0, bx1, by1 in target_boxes:
+                if bx0 <= px < bx1 and by0 <= py < by1:
+                    covered = True
+                    break
+            if covered:
+                continue
+            rgb = frame.get_pixel(px, py, True)
+            lab_l, lab_a, lab_b = black.rgb_to_lab(rgb[0], rgb[1], rgb[2])
+            total += 1
+            if (blk_min <= lab_l <= blk_max
+                    and blk_a_min <= lab_a <= blk_a_max
+                    and blk_b_min <= lab_b <= blk_b_max):
+                black_pixels += 1
+            else:
+                if (field_min <= lab_l <= field_max
+                        and field_a_min <= lab_a <= field_a_max
+                        and field_b_min <= lab_b <= field_b_max):
+                    field_pixels += 1
+                if (strict_min <= lab_l <= strict_max
+                        and strict_a_min <= lab_a <= strict_a_max
+                        and strict_b_min <= lab_b <= strict_b_max):
+                    strict_field_pixels += 1
+    if total < max(1, int(config.ZONE_RING_MIN_SAMPLES)):
+        return False
+    field_ratio = (field_pixels + black_pixels) / float(total)
+    strict_ratio = strict_field_pixels / float(total)
+    return (field_ratio >= config.ZONE_RING_MIN_FIELD
+            or strict_ratio >= config.ZONE_STRICT_RING_MIN_FIELD)
+
+
+def _target_field_flags(frame, target, target_boxes, width, height, mat_rects,
+                        field_color="blue"):
+    """返回 (是否在场地内, 是否强证据)。
+
+    强证据 = 目标中心严格落入当前场地色外接框内(不额外扩边)，且该场地框
+    面积至少是目标框的 2 倍；只由它触发场地短记忆。这样蓝色物料自己的
+    蓝色外接框不会被当成蓝场。环采样或扩边命中只算弱证据，只挡当前帧。
+    """
+    strong = False
+    if mat_rects:
+        center_x = int(round(target.x + target.w / 2))
+        center_y = int(round(target.y + target.h / 2))
+        target_area = max(1.0, float(target.w)) * max(1.0, float(target.h))
+        for rx0, ry0, rx1, ry1 in mat_rects:
+            if (rx0 <= center_x <= rx1 and ry0 <= center_y <= ry1
+                    and (rx1 - rx0) * (ry1 - ry0) >= target_area * 2.0):
+                strong = True
+                break
+    if strong:
+        return True, True
+    return (
+        _target_is_in_field(frame, target, target_boxes, width, height, mat_rects,
+                            field_color),
+        False,
+    )
+
+
+class FieldMemoryFilter:
+    """S 方案场地记忆。
+
+    场外目标立即放行，不做逐目标确认；只有强证据(严格场地色框)才把该目标
+    进入短记忆，之后即使场地色短暂漏检也继续排除。环采样误判只挡当前帧，
+    不延长记忆。
+    """
+
+    def __init__(self, enabled=None):
+        if enabled is None:
+            enabled = getattr(config, "FIELD_STRONG_MEMORY_ENABLE", 1)
+        self.enabled = bool(enabled)
+        self._frame = 0
+        self._tracks = []
+
+    def reset(self):
+        self._tracks = []
+
+    def apply(self, objects, field_flags):
+        """field_flags 每项为 (in_field, strong)；返回 (allowed, blocked)。"""
+        if not self.enabled:
+            allowed = [
+                obj for obj, (in_field, _) in zip(objects, field_flags)
+                if not in_field
+            ]
+            blocked = [
+                obj for obj, (in_field, _) in zip(objects, field_flags)
+                if in_field
+            ]
+            return allowed, blocked
+
+        self._frame += 1
+        items = []
+        for index, obj in enumerate(objects):
+            flags = field_flags[index] if index < len(field_flags) else (False, False)
+            center_x = int(round(obj.x + obj.w / 2))
+            center_y = int(round(obj.y + obj.h / 2))
+            items.append({
+                "obj": obj,
+                "class_id": int(obj.class_id),
+                "cx": center_x,
+                "cy": center_y,
+                "in_field": bool(flags[0]),
+                "strong": bool(flags[1]),
+                "decision": "allowed",
+            })
+
+        used = [False] * len(items)
+        gate = config.FIELD_TRACK_GATE_PX
+        memory = max(0, int(config.FIELD_STRONG_MEMORY_FRAMES))
+        for track in self._tracks:
+            best_index = -1
+            best_dist = None
+            for index, item in enumerate(items):
+                if used[index] or item["class_id"] != track["class_id"]:
+                    continue
+                dist = (abs(item["cx"] - track["x"])
+                        + abs(item["cy"] - track["y"]))
+                if dist <= gate and (best_dist is None or dist < best_dist):
+                    best_index = index
+                    best_dist = dist
+            if best_index < 0:
+                continue
+            item = items[best_index]
+            used[best_index] = True
+            track["x"] = item["cx"]
+            track["y"] = item["cy"]
+            track["last_seen"] = self._frame
+            if item["in_field"]:
+                if item["strong"]:
+                    track["strong_frame"] = self._frame
+                item["decision"] = "blocked"
+            elif self._frame - track["strong_frame"] <= memory:
+                item["decision"] = "blocked"
+
+        for index, item in enumerate(items):
+            if used[index]:
+                continue
+            self._tracks.append({
+                "class_id": item["class_id"],
+                "x": item["cx"],
+                "y": item["cy"],
+                "last_seen": self._frame,
+                "strong_frame": self._frame if item["strong"] else -9999,
+            })
+            if item["in_field"]:
+                item["decision"] = "blocked"
+
+        max_age = max(1, int(config.FIELD_TRACK_MAX_AGE))
+        self._tracks = [
+            track for track in self._tracks
+            if self._frame - track["last_seen"] <= max_age
+        ]
+
+        allowed = []
+        blocked = []
+        for item in items:
+            if item["decision"] == "blocked":
+                blocked.append(item["obj"])
+            else:
+                allowed.append(item["obj"])
+        return allowed, blocked
+
+
+class TargetLockFilter:
+    """摄像头端目标锁。
+
+    同一目标中心在锁定区累计出现足够帧数后锁定；锁定后只保留它的同类型
+    目标，其他同类型目标不发送；其他类型全部照常发送。目标短暂丢失时继续
+    发送锁定目标上一次的完整检测记录，超过丢失时限后解锁。
+
+    第一轮只允许绿色参与锁定；第二轮有橙色时只允许橙色，否则绿/黑；
+    蓝色永远不参与锁定，始终全部发送。
+    """
+
+    def __init__(self, enabled=None):
+        if enabled is None:
+            enabled = getattr(config, "TARGET_LOCK_ENABLE", 1)
+        self.enabled = bool(enabled)
+        self.second_round = False
+        self.locked = False
+        self._frame = 0
+        self._tracks = []
+        self._lock_class_id = -1
+        self._lock_x = 0
+        self._lock_y = 0
+        self._lock_last = None
+        self._lock_missed = 0
+
+    def reset(self):
+        """模式切换或新一轮时清空锁和候选轨迹；轮次状态保留。"""
+        self._tracks = []
+        self._clear_lock()
+
+    def set_second_round(self, value):
+        """设置当前是否已进入第二轮（进入时清空候选轨迹）。"""
+        self.second_round = bool(value)
+        self.reset()
+
+    def _clear_lock(self):
+        self.locked = False
+        self._lock_class_id = -1
+        self._lock_x = 0
+        self._lock_y = 0
+        self._lock_last = None
+        self._lock_missed = 0
+
+    @staticmethod
+    def _center(detection):
+        return (
+            int(round(float(detection["x"]) + float(detection["w"]) / 2.0)),
+            int(round(float(detection["y"]) + float(detection["h"]) / 2.0)),
+        )
+
+    def _in_lock_range(self, center_x, center_y):
+        return (
+            config.TARGET_LOCK_X_MIN <= center_x <= config.TARGET_LOCK_X_MAX
+            and config.TARGET_LOCK_Y_MIN <= center_y <= config.TARGET_LOCK_Y_MAX
+        )
+
+    def _eligible_classes(self, items):
+        classes = {item["class_id"] for item in items}
+        if not self.second_round:
+            return {0}  # 第一轮 STM32 只选绿色
+        if 2 in classes:
+            return {2}  # 第二轮橙色优先
+        return {0, 1}  # 无橙色时绿/黑可选；蓝色绝不参与
+
+    def _update_tracks(self, items):
+        for track in self._tracks:
+            track["matched"] = False
+        used = [False] * len(items)
+        gate = config.TARGET_LOCK_TRACK_GATE_PX
+        for track in self._tracks:
+            best_index = -1
+            best_dist = None
+            for index, item in enumerate(items):
+                if used[index] or item["class_id"] != track["class_id"]:
+                    continue
+                dist = (abs(item["cx"] - track["x"])
+                        + abs(item["cy"] - track["y"]))
+                if dist <= gate and (best_dist is None or dist < best_dist):
+                    best_index = index
+                    best_dist = dist
+            if best_index >= 0:
+                item = items[best_index]
+                used[best_index] = True
+                track["x"] = item["cx"]
+                track["y"] = item["cy"]
+                track["last_seen"] = self._frame
+                track["matched"] = True
+                track["det"] = item["det"]
+                if self._in_lock_range(item["cx"], item["cy"]):
+                    track["hits"] += 1
+            else:
+                track["matched"] = False
+        for index, item in enumerate(items):
+            if used[index] or item["class_id"] not in (0, 1, 2):
+                continue
+            self._tracks.append({
+                "class_id": item["class_id"],
+                "x": item["cx"],
+                "y": item["cy"],
+                "last_seen": self._frame,
+                "hits": 1 if self._in_lock_range(item["cx"], item["cy"]) else 0,
+                "matched": True,
+                "det": item["det"],
+            })
+        max_age = config.TARGET_LOCK_TRACK_MAX_AGE
+        self._tracks = [
+            track for track in self._tracks
+            if self._frame - track["last_seen"] <= max_age
+        ]
+
+    def _try_lock(self, eligible_classes):
+        candidates = [
+            track for track in self._tracks
+            if track["matched"]
+            and track["class_id"] in eligible_classes
+            and track["hits"] >= config.TARGET_LOCK_HITS
+        ]
+        if not candidates:
+            return
+        center_x = (config.TARGET_LOCK_X_MIN + config.TARGET_LOCK_X_MAX) / 2.0
+        center_y = (config.TARGET_LOCK_Y_MIN + config.TARGET_LOCK_Y_MAX) / 2.0
+        candidates.sort(key=lambda track: (
+            -track["hits"],
+            abs(track["x"] - center_x) + abs(track["y"] - center_y),
+        ))
+        chosen = candidates[0]
+        self.locked = True
+        self._lock_class_id = chosen["class_id"]
+        self._lock_x = chosen["x"]
+        self._lock_y = chosen["y"]
+        self._lock_last = dict(chosen["det"])
+        self._lock_missed = 0
+        self._tracks = []
+
+    def _filter_locked(self, detections, items):
+        gate = config.TARGET_LOCK_TRACK_GATE_PX
+        best_index = -1
+        best_dist = None
+        for index, item in enumerate(items):
+            if item["class_id"] != self._lock_class_id:
+                continue
+            dist = (abs(item["cx"] - self._lock_x)
+                    + abs(item["cy"] - self._lock_y))
+            if dist <= gate and (best_dist is None or dist < best_dist):
+                best_index = index
+                best_dist = dist
+        if best_index >= 0:
+            item = items[best_index]
+            self._lock_x = item["cx"]
+            self._lock_y = item["cy"]
+            self._lock_last = dict(item["det"])
+            self._lock_missed = 0
+            return [
+                other["det"] for other in items
+                if other["class_id"] != self._lock_class_id or other is item
+            ]
+
+        self._lock_missed += 1
+        if self._lock_missed > config.TARGET_LOCK_LOST_FRAMES:
+            self._clear_lock()
+            return detections
+
+        kept = [
+            other["det"] for other in items
+            if other["class_id"] != self._lock_class_id
+        ]
+        if self._lock_last is not None:
+            stale = dict(self._lock_last)
+            stale["stale"] = True
+            kept.append(stale)
+        return kept
+
+    def cancel_if_excluded(self, excluded_objects):
+        """锁定目标被场地排除时立即清锁，不再继续发送它的旧坐标。"""
+        if not self.locked or not excluded_objects:
+            return False
+        gate = config.TARGET_LOCK_TRACK_GATE_PX
+        for target in excluded_objects:
+            if int(target.class_id) != self._lock_class_id:
+                continue
+            center_x = int(round(target.x + target.w / 2))
+            center_y = int(round(target.y + target.h / 2))
+            if (abs(center_x - self._lock_x)
+                    + abs(center_y - self._lock_y)) <= gate:
+                self._tracks = []
+                self._clear_lock()
+                return True
+        return False
+
+    def apply(self, detections):
+        """对当前帧检测列表应用目标锁，返回实际要发送的检测列表。"""
+        if not self.enabled:
+            return detections
+        self._frame += 1
+        items = []
+        for detection in detections:
+            center_x, center_y = self._center(detection)
+            items.append({
+                "det": detection,
+                "class_id": int(detection["class_id"]),
+                "cx": center_x,
+                "cy": center_y,
+            })
+        if self.locked:
+            return self._filter_locked(detections, items)
+
+        self._update_tracks(items)
+        self._try_lock(self._eligible_classes(items))
+        if self.locked:
+            return self._filter_locked(detections, items)
+        return detections
+
+
+def detect_targets(detector, frame, distance_estimator, target_lock=None,
+                   field_memory_filter=None, field_color="blue"):
     """目标模式:检测所有目标,逐个估算测距,画框并生成 ASCII 帧。
 
-    场地内的物料(已搬运进去的)中心落在红垫/黑线色块范围内,直接跳过不上报。
+    场地内的物料(已搬运进去的):先由 YOLO 检出,再用当前场地色(红/蓝)
+    的严格外接框和目标框外圈采样判断是否在场地内;满足则跳过不上报。
+    传入 field_memory_filter 时,强证据命中会短暂记忆,场外目标仍立即上报。
+    传入 target_lock 时,锁定目标的同类型其他目标不发送,其他类型照发。
     """
     objects = detector.detect(
         frame,
         conf_th=config.CONFIDENCE_THRESHOLD,
         iou_th=config.IOU_THRESHOLD,
     )
-    # 每帧先算一次场地区域(纯 find_blobs,不开模型,开销很小)
-    zone_rects = _zone_rects(frame, detector.input_width(), detector.input_height()) \
-        if config.EXCLUDE_TARGETS_IN_ZONE else []
-    gray = image.Color.from_rgb(160, 160, 160)
-    for x0, y0, x1, y1 in zone_rects:  # 调试:灰框标出排除区域
-        frame.draw_rect(x0 - config.ZONE_EXCLUDE_MARGIN_PX, y0 - config.ZONE_EXCLUDE_MARGIN_PX,
-                        (x1 - x0) + 2 * config.ZONE_EXCLUDE_MARGIN_PX,
-                        (y1 - y0) + 2 * config.ZONE_EXCLUDE_MARGIN_PX,
-                        color=gray, thickness=1)
+    width = detector.input_width()
+    height = detector.input_height()
     # 按得分降序,最多上报 config.MAX_TARGETS 个目标
     selected = sorted(objects, key=lambda obj: obj.score, reverse=True)[: config.MAX_TARGETS]
+    # 环采样时跳过所有候选目标框,避免相邻物料(尤其是橙色/红色/蓝色)污染场地判断
+    target_boxes = [
+        (obj.x, obj.y, obj.x + obj.w, obj.y + obj.h) for obj in selected
+    ]
+    mat_rects = (
+        _field_mat_rects(frame, width, height, field_color)
+        if config.EXCLUDE_TARGETS_IN_ZONE
+        else []
+    )
+    if config.EXCLUDE_TARGETS_IN_ZONE:
+        field_flags = [
+            _target_field_flags(frame, obj, target_boxes, width, height,
+                                mat_rects, field_color)
+            for obj in selected
+        ]
+    else:
+        field_flags = [(False, False)] * len(selected)
+
+    if field_memory_filter is not None and config.EXCLUDE_TARGETS_IN_ZONE:
+        allowed_objects, field_blocked = field_memory_filter.apply(
+            selected, field_flags
+        )
+    else:
+        allowed_objects = [
+            obj for obj, (in_field, _) in zip(selected, field_flags)
+            if not in_field
+        ]
+        field_blocked = [
+            obj for obj, (in_field, _) in zip(selected, field_flags)
+            if in_field
+        ]
+
     detections = []
-    skipped_in_zone = 0
-    for obj in selected:
-        center_x = int(round(obj.x + obj.w / 2))
-        center_y = int(round(obj.y + obj.h / 2))
-        # 场地内物料:已搬运进场的,不画框、不进上报列表
-        if _in_zone(center_x, center_y, zone_rects, config.ZONE_EXCLUDE_MARGIN_PX):
-            skipped_in_zone += 1
-            continue
+    for obj in allowed_objects:
         # 测距由检测框高度反推,协议里 0 表示未知
         distance_mm = (
             distance_estimator.estimate(obj.class_id, obj.w, obj.h)
@@ -309,58 +810,118 @@ def detect_targets(detector, frame, distance_estimator):
                 "w": obj.w,
                 "h": obj.h,
                 "distance": distance_mm,
+                "score": obj.score,
             }
         )
-        target_type = CLASS_TYPES[obj.class_id]  # 协议约定的目标类型编号
-        frame.draw_rect(obj.x, obj.y, obj.w, obj.h, color=image.COLOR_RED, thickness=2)
+    # 摄像头端目标锁:同类型只留锁定目标,其他类型全部保留
+    if target_lock is not None:
+        # 锁定目标被场地排除时立即清锁,避免用"丢失保持"继续发它的旧坐标
+        target_lock.cancel_if_excluded(field_blocked)
+        detections = target_lock.apply(detections)
+    for detection in detections:
+        class_id = int(detection["class_id"])
+        center_x = int(round(detection["x"] + detection["w"] / 2))
+        center_y = int(round(detection["y"] + detection["h"] / 2))
+        target_type = CLASS_TYPES[class_id]  # 协议约定的目标类型编号
+        distance_mm = detection.get("distance", 0)
+        frame.draw_rect(
+            detection["x"], detection["y"], detection["w"], detection["h"],
+            color=image.COLOR_RED, thickness=2,
+        )
+        label = "T{} {:.0f}% ({},{}) D{}".format(
+            target_type, float(detection.get("score", 0.0)) * 100,
+            center_x, center_y,
+            "{}mm".format(distance_mm) if distance_mm else "?",
+        )
+        if detection.get("stale"):
+            label = "LOCK " + label
         # 框上方标注:类型、置信度、中心坐标、测距
         frame.draw_string(
-            obj.x,
-            max(0, obj.y - 18),
-            "T{} {:.0f}% ({},{}) D{}".format(
-                target_type, obj.score * 100, center_x, center_y,
-                "{}mm".format(distance_mm) if distance_mm else "?",
-            ),
+            detection["x"], max(0, detection["y"] - 18), label,
             color=image.Color.from_rgb(0, 0, 0),
         )
-    return encode_frame(detections, detector.input_width(), detector.input_height())
+    return encode_frame(detections, width, height)
 
 
-def detect_zone(frame, width, height, black_filter, left_filter, right_filter):
-    """场地模式:用黑色分界线把红垫分成左右两块,只上报左右红块中心。
+def _field_fallback_sides(field_blobs):
+    """黑线丢失时用场地色块估计左右两侧。
 
-    流程:先由红垫门限确认黑线(black.detect_black 要求黑块在红块附近),
-    黑线确认后把红色按黑色中心 x 分成左右两块(merge=False 防合并),
-    左右一起发:(11,lx,ly,0,12,rx,ry,0);任一侧缺失或没黑线 -> (0)。
-    红色(1)/黑色(2)只作内部标记,不再发送。
+    场地图上的左右色块通常仍被黑色分界线物理隔开。取质心 x 相邻色块之间
+    最大的空隙作为左右分界,左右各取面积最大的色块;只有一块场地时,
+    两侧都用同一个色块,至少保证 STM32 还能按场地 y 接近并停车。
+    """
+    if not field_blobs:
+        return None, None
+    ordered = sorted(field_blobs, key=lambda blob: blob.cxf())
+    if len(ordered) == 1:
+        return ordered[0], ordered[0]
+    split_index = 1
+    best_gap = -1.0
+    for index in range(1, len(ordered)):
+        gap = ordered[index].cxf() - ordered[index - 1].cxf()
+        if gap > best_gap:
+            best_gap = gap
+            split_index = index
+    left_group = ordered[:split_index]
+    right_group = ordered[split_index:]
+    left = max(left_group, key=lambda blob: blob.pixels())
+    right = max(right_group, key=lambda blob: blob.pixels())
+    return left, right
+
+
+def detect_zone(frame, width, height, black_filter, left_filter, right_filter,
+                field_color="blue"):
+    """场地模式:用黑色分界线把场地色块分成左右两块,只上报左右中心。
+
+    黑线确认后把当前场地色(红/蓝)按黑色中心 x 分成左右两块;黑线缺失或
+    只有一侧色块时,用色块回退估计/补齐左右两侧,继续输出 11/12,保证 STM32
+    仍能按场地 y 停车。黑线和色块都没有 -> (0)。
+    左右一起发:(11,lx,ly,0,12,rx,ry,0)。
+    场地色(1)/黑色(2)只作内部标记,不再发送。
     """
     now = time.monotonic()
+    field_lab, field_pixels_min, _ = _field_thresholds(field_color)
 
-    # ---- 黑色分界线(内部自带 空间滤波 + 红垫门限 + 时间滤波) ----
-    black_tracked = black.detect_black(frame, width, height, black_filter, now)
+    # ---- 黑色分界线(内部自带 空间滤波 + 场地色门限 + 时间滤波) ----
+    black_tracked = black.detect_black(
+        frame, width, height, black_filter, now,
+        field_lab=field_lab, field_pixels_min=field_pixels_min,
+    )
 
-    # ---- 红色垫子:不合并,靠黑线分成左右 ----
-    red_blobs = black.collect_blobs(frame, config.RED_LAB, config.RED_PIXELS_MIN,
-                                    width, height, merge=False)
+    # ---- 场地色块:不合并,靠黑线分成左右 ----
+    field_blobs = black.collect_blobs(frame, field_lab, field_pixels_min,
+                                      width, height, merge=False)
     left_blob = right_blob = None
     if black_tracked is not None:
         bx, by, bw, bh = black_tracked
         line_x = bx + bw / 2.0
-        for blob in red_blobs:
+        for blob in field_blobs:
             if blob.cxf() < line_x:  # 质心在黑线左边
                 if left_blob is None or blob.pixels() > left_blob.pixels():
                     left_blob = blob
             else:
                 if right_blob is None or blob.pixels() > right_blob.pixels():
                     right_blob = blob
+    elif config.ZONE_BLACK_MISSING_FALLBACK:
+        # 黑线丢失时不直接放弃：用场地色块估计左右，继续给 11/12
+        left_blob, right_blob = _field_fallback_sides(field_blobs)
+    # 黑线存在但只识别到一侧色块时也补齐，保证 STM32 始终有场地 y 可用
+    if config.ZONE_BLACK_MISSING_FALLBACK and (left_blob is None or right_blob is None):
+        fallback_left, fallback_right = _field_fallback_sides(field_blobs)
+        if left_blob is None:
+            left_blob = fallback_left
+        if right_blob is None:
+            right_blob = fallback_right
 
     left_tracked = left_filter.update(left_blob, now)
     right_tracked = right_filter.update(right_blob, now)
 
-    # ---- 画图:原始红块细框 + L/R 跟踪框(黑线绿框由 detect_black 画) ----
-    for blob in red_blobs:
+    # ---- 画图:原始场地色块细框 + L/R 跟踪框(黑线绿框由 detect_black 画) ----
+    raw_color = ((0, 0, 255) if str(field_color).lower() == "blue"
+                 else (255, 0, 0))
+    for blob in field_blobs:
         frame.draw_rect(blob.x(), blob.y(), blob.w(), blob.h(),
-                        color=image.Color.from_rgb(255, 0, 0), thickness=1)
+                        color=image.Color.from_rgb(*raw_color), thickness=1)
     items = ((left_tracked, (0, 120, 255), "L"),
              (right_tracked, (0, 220, 220), "R"))
     for item, color, tag in items:
@@ -402,9 +963,9 @@ def main():
 
     
     if START_IN_ZONE_MODE:
-        # 调试用:开机直接进入模式 2(红色色块阈值),便于上板观察效果
+        # 调试用:开机直接进入模式 2(当前场地色块阈值),便于上板观察效果
         mode = MODE_ZONE
-        print("BOOT IN MODE 2 RED/BLACK BLOB (threshold)")
+        print("BOOT IN MODE 2 FIELD/BLACK BLOB (threshold)")
 
 
     cam = camera.Camera(
@@ -419,17 +980,30 @@ def main():
     ))
     last_log_time = 0.0  # 用于限制打印频率:每秒最多输出一条帧数据
     black_filter = black.BlackFilter()  # 模式 2 黑色分界线的时间滤波器
-    left_filter = black.BlackFilter()  # 黑线左侧红色
-    right_filter = black.BlackFilter()  # 黑线右侧红色
+    left_filter = black.BlackFilter()  # 黑线左侧场地色块
+    right_filter = black.BlackFilter()  # 黑线右侧场地色块
+    target_lock_filter = TargetLockFilter()  # 模式 1 摄像头端目标锁
+    field_memory_filter = FieldMemoryFilter()  # 模式 1 强证据短记忆
+    second_round = False  # 第一轮绿色；经过一次场地后进入第二轮
+    field_mode_seen = False
+    target_lock_filter.enabled = False  # 第一次模式 1 不锁定
+    field_color = str(getattr(config, "DEFAULT_FIELD_COLOR", "red")).lower()
 
     while not app.need_exit():
-        # 解析串口收到的模式切换命令
+        # 解析串口收到的模式/场地颜色命令
         for command in command_parser.feed(serial.read()):
             if command == "WULIAO":
                 mode = MODE_TARGET
                 black_filter.reset()
                 left_filter.reset()
                 right_filter.reset()
+                if field_mode_seen:
+                    second_round = True
+                target_lock_filter.enabled = bool(
+                    config.TARGET_LOCK_ENABLE and second_round
+                )
+                target_lock_filter.set_second_round(second_round)
+                field_memory_filter.reset()
                 print("MODE 1 TARGET")
             elif command == "CHANGDI":
                 # 模式 2 走颜色阈值,不需要加载任何模型
@@ -437,12 +1011,27 @@ def main():
                 black_filter.reset()
                 left_filter.reset()
                 right_filter.reset()
-                print("MODE 2 SIDE RED (L=11 R=12)")
+                field_mode_seen = True
+                target_lock_filter.reset()
+                field_memory_filter.reset()
+                print("MODE 2 SIDE FIELD (L=11 R=12)")
+            elif command in ("RED", "BLUE"):
+                new_color = command.lower()
+                if new_color != field_color:
+                    field_color = new_color
+                    black_filter.reset()
+                    left_filter.reset()
+                    right_filter.reset()
+                    field_memory_filter.reset()
+                print("FIELD COLOR {}".format(field_color.upper()))
 
         frame = cam.read()
         # 按当前模式推理,生成要发送的 ASCII 帧
         if mode == MODE_TARGET:
-            payload = detect_targets(target_detector, frame, target_distance_estimator)
+            payload = detect_targets(target_detector, frame, target_distance_estimator,
+                                     target_lock=target_lock_filter,
+                                     field_memory_filter=field_memory_filter,
+                                     field_color=field_color)
         else:
             payload = detect_zone(
                 frame,
@@ -451,8 +1040,9 @@ def main():
                 black_filter,
                 left_filter,
                 right_filter,
+                field_color=field_color,
             )
-        draw_mode_indicator(frame, mode)  # 左上角叠加当前模式编号
+        draw_mode_indicator(frame, mode, field_color)  # 左上角叠加模式编号和场地颜色
         serial.write(payload.encode("ascii"))  # 每帧通过串口发送一次
         now = time.monotonic()
         if now - last_log_time >= 1.0:

@@ -36,10 +36,9 @@
 #include "CAM.h"
 #include "Menu.h"
 /* USER CODE END PTD */
-
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-/* 上电后先执行原有去中心及机械框动作。 */
+/* 上电后先执行前往中心动作，到达中心后由 MEMU 执行合爪。 */
 #define MAIN_START_CENTER_ENABLE  (1U)
 /* 上电后首次前往场地中心的坐标、行驶朝向和最终朝向。 */
 #define MAIN_START_CENTER_X_MM    (1500.0f)
@@ -48,13 +47,11 @@
 #define MAIN_START_CENTER_DIR     (0U)
 #define MAIN_START_CENTER_R1_DEG  (45.0f)
 /*
- * 摄像头俯仰舵机角度（搜索 / 低头复检 / 场地 / 撞散低头）统一放在
+ * 摄像头俯仰舵机角度（搜索 / 低头复检 / 场地）统一放在
  * main.h 的"舵机角度调试区"（MAIN_CAMERA_Y_*）。放在 main.c 里的宏
  * Menu.c 看不到，所以要改俯仰角去 main.h 那份改。
  *
- * 到达场地中心后的"撞开物料堆"交给 Menu.c 的视觉撞散（SMASH）：
- * 视觉判断成簇 → 对准 → 低头 → 按测距前进撞 → 后退 → 抬头，最多 3 次，
- * 不再在 main.c 里写死距离。
+ * 夹爪与抓取任务全部交给 Menu.c 的状态机处理，这里不再写死舵机动作。
  */
 
 /* USER CODE END PD */
@@ -93,6 +90,7 @@ static uint8_t VOFA_AppendFloat(char *buf, uint8_t pos, float value);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 /* 自动救援流程已迁移到 APP/memu.c。 */
+
 /* USER CODE END 0 */
 
 /**
@@ -132,6 +130,7 @@ int main(void)
   MX_TIM1_Init();
   MX_TIM3_Init();
   /* USER CODE BEGIN 2 */
+
 	/* 启动串口1中断接收：接收 VOFA+ 下发的 PID 参数 */
 	(void)HAL_UART_Receive_IT(&huart1, &g_vofa_rx_byte, 1U);
 
@@ -154,7 +153,7 @@ int main(void)
 		(void)CAM_SendCommand("BLUE");
 	}
 
-	/* 初始化两个舵机：PA6 摄像头 Y 轴=70°、PE13 机械框=50°。 */
+	/* 初始化两个舵机：PA6 摄像头 Y 轴=70°、PE13 夹爪合拢=50°。 */
   if (Servo_Init() != HAL_OK)
   {
     Error_Handler();
@@ -209,8 +208,7 @@ int main(void)
     HAL_Delay(1U);
   }
 
-  /* 到达中心后：不做原地转圈、不抬机械框（保持上电初始化的放下姿态）。
-   * 撞开物料堆由 Menu.c 的视觉撞散（SMASH）负责，这里不再写死动作。 */
+  /* 到达中心后由 MEMU_Run() 执行合爪并进入搜索，这里不再写死舵机动作。 */
 
 #endif /* MAIN_START_CENTER_ENABLE */
 

@@ -31,7 +31,7 @@
 
 #define DRIVE_MAX_FORWARD_RPM               (80.0f)
 #define DRIVE_MIN_FORWARD_RPM               (18.0f)
-/* 轮速输出下限：允许倒车，范围 -80 ~ +80 */
+/* 轮速输出范围：允许倒车，范围 -80 ~ +80 RPM */
 #define DRIVE_MIN_WHEEL_RPM                 (-DRIVE_MAX_FORWARD_RPM)
 /* 航向保持时的基准前进速度：0 = 只原地转向、不前进 */
 #define DRIVE_HOLD_BASE_RPM                 (0.0f)
@@ -39,21 +39,30 @@
 #define DRIVE_MIN_TURN_RPM                  (8.0f)
 #define DRIVE_CONTINUOUS_TURN_RPM           (30.0f)
 #define DRIVE_MAX_STEERING_RPM              (30.0f)
+/*
+ * T 型加减速（梯形速度曲线）：STM32 统一在软件里限制每个控制周期的轮速变化率。
+ * 加速和减速都用固定斜率，单位 RPM/s；需要更丝滑就调小，需要更跟手就调大。
+ */
+#define DRIVE_ACCEL_RPM_PER_S               (300.0f)
+#define DRIVE_DECEL_RPM_PER_S               (300.0f)
+/* 单次轮廓积分允许的最长补步时间，避免控制任务被长时间阻塞后速度跳变。 */
+#define DRIVE_PROFILE_MAX_DT_MS             (40U)
+/* 平滑停车的最长等待时间（兜底，防止异常情况下死等）。 */
+#define DRIVE_T_STOP_TIMEOUT_MS             (1000U)
 /* PID 默认值：可在运行时由串口1（VOFA+）下发覆盖 */
 #define DRIVE_DISTANCE_KP_DEFAULT           (1.0f)
 #define DRIVE_HEADING_KP_DEFAULT            (0.70f)
 /* 航向 D 项系数，单位 RPM/(度/秒)。先给小值，避免放大陀螺仪噪声；调大更阻尼。 */
 #define DRIVE_HEADING_KD_DEFAULT            (0.28f)
-/* 目标附近的最低轮速按 20 档减速约需 212 ms，预留余量后等待 350 ms。 */
-#define DRIVE_MOTOR_SETTLE_MS                (350U)
 #define DRIVE_MOTOR_STOP_ACCELERATION        (255U)
 
 /*
  * Emm 速度模式加减速档位：0 表示不使用曲线、直接启动，1～255 使用曲线。
- * 档位越大加减速越快；理论加速度 = 20000 / (256 - 档位)，单位为 RPM/s。
- * 如需调整小车加速度，只修改下面这个宏定义即可。
+ * T 型加减速改由 STM32 软件轮廓完成（DRIVE_ACCEL/DECEL_RPM_PER_S），
+ * 因此驱动器速度模式设为 0，避免电机内部曲线和软件斜坡叠加导致迟滞。
+ * 停车帧仍使用 DRIVE_MOTOR_STOP_ACCELERATION 最大减速度。
  */
-#define DRIVE_MOTOR_ACCELERATION            (80U)
+#define DRIVE_MOTOR_ACCELERATION            (0U)
 
 /* 单次更新时，丢弃超过电机四圈的异常编码器跳变。 */
 #define DRIVE_MAX_ENCODER_DELTA_COUNTS      (262144LL)
@@ -124,6 +133,10 @@ static int16_t g_sent_left_rpm;
 static int16_t g_sent_right_rpm;
 static uint8_t g_sent_valid;
 static uint32_t g_sent_tick;
+/* T 型加减速软件轮廓：左右轮当前输出目标（浮点 RPM）与上次积分时刻。 */
+static float g_profile_left_rpm;
+static float g_profile_right_rpm;
+static uint32_t g_profile_tick;
 volatile int16_t g_drive_last_left_rpm;
 volatile int16_t g_drive_last_right_rpm;
 volatile uint8_t g_drive_last_left_tx_status;
@@ -351,21 +364,41 @@ static uint8_t drive_speed_change_is_small(int16_t left_command_rpm,
                      (elapsed_ms < DRIVE_SPEED_CMD_MIN_INTERVAL_MS));
 }
 
-static HAL_StatusTypeDef drive_set_wheel_speeds(float left_rpm, float right_rpm)
+/*
+ * T 型加减速的单轮轮廓积分：
+ *   速度朝着目标变化时按 DRIVE_ACCEL_RPM_PER_S 限制加速斜率；
+ *   速度朝反方向回落（减速/回零/换向）时按 DRIVE_DECEL_RPM_PER_S 限制减速斜率。
+ * 每个控制周期调用一次，斜坡为一次线性，因此整体速度曲线呈梯形（T 型）。
+ */
+static float drive_profile_rpm(float current, float target, float dt_s)
+{
+    float diff;
+    float limit;
+    float step;
+
+    diff = target - current;
+    if (diff == 0.0f) return current;
+
+    limit = ((current * diff) < 0.0f) ? DRIVE_DECEL_RPM_PER_S :
+                                        DRIVE_ACCEL_RPM_PER_S;
+    step = limit * dt_s;
+
+    if (diff > 0.0f) {
+        if (diff <= step) return target;
+        return current + step;
+    }
+    if (-diff <= step) return target;
+    return current - step;
+}
+
+static HAL_StatusTypeDef drive_send_speed_pair(int16_t left_command_rpm,
+                                               int16_t right_command_rpm,
+                                               uint32_t now)
 {
     HAL_StatusTypeDef left_status;
     HAL_StatusTypeDef right_status;
-    int16_t left_command_rpm;
-    int16_t right_command_rpm;
-    uint32_t now;
-
-    left_rpm = drive_clampf(left_rpm, DRIVE_MIN_WHEEL_RPM, DRIVE_MAX_FORWARD_RPM);
-    right_rpm = drive_clampf(right_rpm, DRIVE_MIN_WHEEL_RPM, DRIVE_MAX_FORWARD_RPM);
-    left_command_rpm = drive_round_rpm(left_rpm);
-    right_command_rpm = drive_round_rpm(right_rpm);
 
     /* 发送闸门：抑制连续减速段里低频幅度的重复下发，见上方宏定义说明。 */
-    now = HAL_GetTick();
     if (drive_speed_change_is_small(left_command_rpm, right_command_rpm,
                                     now) != 0U) {
         return HAL_OK;
@@ -395,6 +428,32 @@ static HAL_StatusTypeDef drive_set_wheel_speeds(float left_rpm, float right_rpm)
     return HAL_OK;
 }
 
+static HAL_StatusTypeDef drive_set_wheel_speeds(float left_rpm, float right_rpm)
+{
+    int16_t left_command_rpm;
+    int16_t right_command_rpm;
+    uint32_t now;
+    uint32_t dt_ms;
+    float dt_s;
+
+    left_rpm = drive_clampf(left_rpm, DRIVE_MIN_WHEEL_RPM, DRIVE_MAX_FORWARD_RPM);
+    right_rpm = drive_clampf(right_rpm, DRIVE_MIN_WHEEL_RPM, DRIVE_MAX_FORWARD_RPM);
+
+    /* 软件 T 型轮廓：把目标轮速经过线性加减速斜坡后再下发。 */
+    now = HAL_GetTick();
+    dt_ms = (uint32_t)(now - g_profile_tick);
+    if (dt_ms > DRIVE_PROFILE_MAX_DT_MS) dt_ms = DRIVE_PROFILE_MAX_DT_MS;
+    dt_s = (float)dt_ms / 1000.0f;
+    g_profile_left_rpm = drive_profile_rpm(g_profile_left_rpm, left_rpm, dt_s);
+    g_profile_right_rpm = drive_profile_rpm(g_profile_right_rpm, right_rpm, dt_s);
+    g_profile_tick = now;
+
+    left_command_rpm = drive_round_rpm(g_profile_left_rpm);
+    right_command_rpm = drive_round_rpm(g_profile_right_rpm);
+    return drive_send_speed_pair(left_command_rpm, right_command_rpm, now);
+}
+
+/* 立即停止：故障/状态切换时使用，发送 0 速度帧并同步清零软件轮廓。 */
 static void drive_command_stop(void)
 {
     /* 停止时使用最大减速度，避免由前进切换到原地转向时产生圆弧漂移。 */
@@ -412,6 +471,56 @@ static void drive_command_stop(void)
     g_sent_left_rpm = 0;
     g_sent_right_rpm = 0;
     g_sent_tick = HAL_GetTick();
+    /* 软件轮廓同步归零，下一段运动重新从 0 开始加速。 */
+    g_profile_left_rpm = 0.0f;
+    g_profile_right_rpm = 0.0f;
+    g_profile_tick = HAL_GetTick();
+}
+
+/*
+ * 平滑停车：按 DRIVE_DECEL_RPM_PER_S 把软件轮廓线性降到 0，
+ * 用于正常流程中的 Drive_Stop()，避免高速直接发 0 造成顿挫。
+ */
+static void drive_smooth_stop_to_zero(void)
+{
+    uint32_t start_tick;
+    uint32_t now;
+    uint32_t dt_ms;
+    float dt_s;
+    int16_t left_command_rpm;
+    int16_t right_command_rpm;
+
+    if (g_initialized == 0U) return;
+
+    start_tick = HAL_GetTick();
+    while ((drive_absf(g_profile_left_rpm) > 0.5f) ||
+           (drive_absf(g_profile_right_rpm) > 0.5f)) {
+        if ((uint32_t)(HAL_GetTick() - start_tick) >=
+            DRIVE_T_STOP_TIMEOUT_MS) {
+            break;
+        }
+
+        now = HAL_GetTick();
+        dt_ms = (uint32_t)(now - g_profile_tick);
+        if (dt_ms == 0U) {
+            HAL_Delay(1U);
+            continue;
+        }
+        if (dt_ms > DRIVE_PROFILE_MAX_DT_MS) dt_ms = DRIVE_PROFILE_MAX_DT_MS;
+        dt_s = (float)dt_ms / 1000.0f;
+
+        g_profile_left_rpm = drive_profile_rpm(g_profile_left_rpm, 0.0f, dt_s);
+        g_profile_right_rpm = drive_profile_rpm(g_profile_right_rpm, 0.0f, dt_s);
+        g_profile_tick = now;
+
+        left_command_rpm = drive_round_rpm(g_profile_left_rpm);
+        right_command_rpm = drive_round_rpm(g_profile_right_rpm);
+        (void)drive_send_speed_pair(left_command_rpm, right_command_rpm, now);
+        HAL_Delay(1U);
+    }
+
+    /* 轮廓已接近 0，再发一次最终停止帧，确保电机完全停住。 */
+    drive_command_stop();
 }
 
 static void drive_update_imu(uint32_t now)
@@ -563,6 +672,49 @@ static float drive_turn_command(float heading_error_deg)
     return turn_rpm;
 }
 
+static float drive_limit_absf(float value, float limit)
+{
+    if (limit < 0.0f) limit = -limit;
+    if (value > limit) return limit;
+    if (value < -limit) return -limit;
+    return value;
+}
+
+/*
+ * 梯形加减速的刹车距离约束（直线/转向通用）：
+ *   - 直线：让目标前进速度不超过“按 DRIVE_DECEL_RPM_PER_S 能在剩余距离内停住”的速度；
+ *     剩余距离扣掉位置容差，到达容差边界时允许速度为 0。
+ *   - 转向：同理，按剩余角度和转向角速度换算。
+ * 这样 T 型轮廓在末段可以真正减速到接近 0 再停车，而不是高速时突然发 0。
+ */
+static float drive_forward_brake_limit_rpm(float distance_mm)
+{
+    float effective_mm;
+    float mm_per_s_per_rpm;
+
+    effective_mm = distance_mm - DRIVE_POSITION_TOLERANCE_MM;
+    if (effective_mm <= 0.0f) return 0.0f;
+
+    mm_per_s_per_rpm = DRIVE_WHEEL_TRAVEL_PER_REV_MM / 60.0f;
+    return sqrtf(2.0f * DRIVE_DECEL_RPM_PER_S * effective_mm /
+                 mm_per_s_per_rpm);
+}
+
+static float drive_turn_brake_limit_rpm(float angle_error_deg,
+                                        float tolerance_deg)
+{
+    float effective_deg;
+    float deg_per_s_per_rpm;
+
+    effective_deg = drive_absf(angle_error_deg) - tolerance_deg;
+    if (effective_deg <= 0.0f) return 0.0f;
+
+    deg_per_s_per_rpm = (2.0f * (DRIVE_WHEEL_TRAVEL_PER_REV_MM / 60.0f) *
+                         DRIVE_DEG_PER_RAD) / DRIVE_TRACK_WIDTH_MM;
+    return sqrtf(2.0f * DRIVE_DECEL_RPM_PER_S * effective_deg /
+                 deg_per_s_per_rpm);
+}
+
 static void drive_update_navigation(void)
 {
     uint32_t now;
@@ -575,6 +727,7 @@ static void drive_update_navigation(void)
     float movement_sign;
     float forward_rpm;
     float turn_rpm;
+    float forward_brake_limit_rpm;
 
     if (g_target_active == 0U) return;
 
@@ -632,6 +785,11 @@ static void drive_update_navigation(void)
             }
 
             turn_rpm = drive_turn_command(heading_error_deg);
+            /* T 型转向减速：按剩余角度限制转向目标速度，避免最后冲过头。 */
+            turn_rpm = drive_limit_absf(
+                turn_rpm,
+                drive_turn_brake_limit_rpm(heading_error_deg,
+                                           DRIVE_PATH_ALIGN_TOLERANCE_DEG));
             /* 按当前电机安装方向，正航向角使用左轮后退、右轮前进。 */
             (void)drive_set_wheel_speeds(-turn_rpm, turn_rpm);
             return;
@@ -651,6 +809,14 @@ static void drive_update_navigation(void)
                 DRIVE_MIN_FORWARD_RPM,
                 DRIVE_MAX_FORWARD_RPM);
         }
+        /*
+         * T 型直线减速：接近目标时按刹车距离限制目标前进速度，
+         * 让软件轮廓能在位置容差前平滑降到接近 0。
+         */
+        forward_brake_limit_rpm = drive_forward_brake_limit_rpm(distance_mm);
+        if (forward_rpm > forward_brake_limit_rpm) {
+            forward_rpm = forward_brake_limit_rpm;
+        }
         forward_rpm *= movement_sign;
         turn_rpm = drive_turn_pid(heading_error_deg, DRIVE_MAX_STEERING_RPM);
         (void)drive_set_wheel_speeds(forward_rpm - turn_rpm,
@@ -659,7 +825,7 @@ static void drive_update_navigation(void)
     }
 
     if (g_state == DRIVE_STATE_SETTLING_AT_TARGET) {
-        if ((uint32_t)(now - g_motor_settle_start_tick) < DRIVE_MOTOR_SETTLE_MS) {
+        if ((uint32_t)(now - g_motor_settle_start_tick) < 200U) {
             return;
         }
 
@@ -683,12 +849,17 @@ static void drive_update_navigation(void)
         }
 
         turn_rpm = drive_turn_command(heading_error_deg);
+        /* T 型转向减速：最终摆正同样按剩余角度限制目标转速。 */
+        turn_rpm = drive_limit_absf(
+            turn_rpm,
+            drive_turn_brake_limit_rpm(heading_error_deg,
+                                       DRIVE_FINAL_HEADING_TOLERANCE_DEG));
         (void)drive_set_wheel_speeds(-turn_rpm, turn_rpm);
         return;
     }
 
     if (g_state == DRIVE_STATE_VERIFYING_ARRIVAL) {
-        if ((uint32_t)(now - g_motor_settle_start_tick) < DRIVE_MOTOR_SETTLE_MS) {
+        if ((uint32_t)(now - g_motor_settle_start_tick) < 200U) {
             return;
         }
 
@@ -728,6 +899,7 @@ static void drive_update_continuous_turn_progress(void)
 static void drive_update_continuous_turn_control(void)
 {
     float turn_rpm;
+    float remaining_deg;
 
     if (g_continuous_turn_active == 0U) return;
 
@@ -738,7 +910,10 @@ static void drive_update_continuous_turn_control(void)
         return;
     }
 
+    remaining_deg = g_continuous_turn_target_deg - g_continuous_turn_progress_deg;
     turn_rpm = DRIVE_CONTINUOUS_TURN_RPM * g_continuous_turn_direction;
+    turn_rpm = drive_limit_absf(turn_rpm,
+                                drive_turn_brake_limit_rpm(remaining_deg, 0.0f));
     if (drive_set_wheel_speeds(-turn_rpm, turn_rpm) != HAL_OK) {
         drive_command_stop();
         g_continuous_turn_active = 0U;
@@ -853,6 +1028,9 @@ HAL_StatusTypeDef Drive_Init(void)
     g_last_query_tick = now;
     g_last_control_tick = now - DRIVE_CONTROL_PERIOD_MS;
     g_motor_settle_start_tick = now;
+    g_profile_left_rpm = 0.0f;
+    g_profile_right_rpm = 0.0f;
+    g_profile_tick = now;
 
     left_status = HAL_UART_Receive_IT(&huart4,
                                      (uint8_t *)&g_left_receiver.rx_byte,
@@ -1371,7 +1549,16 @@ void Drive_SetForwardSpeed(float rpm)
 
 void Drive_Stop(void)
 {
-    if (g_initialized != 0U) drive_command_stop();
+    if (g_initialized != 0U) {
+        if ((g_state == DRIVE_STATE_ERROR) ||
+            (g_drive_fault_flags != DRIVE_FAULT_NONE)) {
+            /* 故障/异常停车：立即发送 0 速度帧。 */
+            drive_command_stop();
+        } else {
+            /* 正常停车：按减速度斜坡平滑降到 0 后再结束。 */
+            drive_smooth_stop_to_zero();
+        }
+    }
     g_drive_fault_flags = DRIVE_FAULT_NONE;
     g_target_active = 0U;
     g_continuous_turn_active = 0U;
@@ -1493,6 +1680,10 @@ void Drive_HoldHeading(float target_heading_deg)
     }
 
     turn_rpm = drive_turn_command(heading_error);
+    turn_rpm = drive_limit_absf(
+        turn_rpm,
+        drive_turn_brake_limit_rpm(heading_error,
+                                   DRIVE_FINAL_HEADING_TOLERANCE_DEG));
     /* 基准前进速度 0：左轮后退、右轮前进，纯原地转向 */
     (void)drive_set_wheel_speeds(DRIVE_HOLD_BASE_RPM - turn_rpm,
                                  DRIVE_HOLD_BASE_RPM + turn_rpm);

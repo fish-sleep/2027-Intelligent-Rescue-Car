@@ -17,10 +17,10 @@
 
 1. 上电完成外设初始化，读取 PE7 电平并向摄像头发送一次 `RED`/`BLUE`；`MEMU_Init()` 发送 `WULIAO` 准备目标识别；
 2. 小车前往场地中心 `(1500,1500)`，到达后夹爪合拢 50° 并等待 500ms，开始搜索；
-3. 按轮次搜索并选取物料：**第 1 轮只抓一个绿色，第 2 轮只抓橙色，第 3 轮起允许绿色/橙色/黑色**；蓝色不作为抓取目标，贴近物料时先撞开；
+3. 按轮次搜索并选取物料：**第 1 轮只抓一个绿色，第 2 轮只抓橙色，第 3 轮起允许绿色/橙色/黑色，且橙色优先**；但**单次从物料到投放区的搬运最多只能抓一个橙色**（复检窗口内若出现多个橙色判失败）；蓝色不作为抓取目标，贴近物料时先撞开；
 4. 停车测距采样，距离 >300mm 时先预前进；随后按目标类型选择开爪姿态（绿色/黑色用抓绿姿态，橙色用抓橙姿态），按测距前进，低头预检，确认只有目标一块后合爪；
 5. 合爪后复检，判定“普通/核心/伤员”类别；预检或复检失败执行“大开爪 → 后退 200mm → 合爪 → 前进 250mm 撞一下”；
-6. 发送 `CHANGDI` 切换场地识别，导航到投放区中点 `(1600,600)`，摆正 -90° 后用视觉伺服接近左右投放区；
+6. 发送 `CHANGDI` 切换场地识别，导航到投放区中点 `(1600,800)`，摆正 -90° 后用视觉伺服接近左右投放区；
 7. 到位后摆正 -90° → 大开爪 → 推进 150mm → 后退 150mm → 合爪 → 后退 200mm，校准里程计并切回 `WULIAO`、转向 90° 进入下一轮；
 8. 本轮撞散（SMASH）逻辑已取消，搜索阶段不再做“成簇低头撞散”动作。
 
@@ -347,7 +347,8 @@ flowchart TD
 ```
 
 > 上电中心动作由 [`main.c`](stm32_code/code/Core/Src/main.c) 的 `MAIN_START_CENTER_ENABLE` 控制，坐标/角度均由宏定义。
-> 到达中心后**不再原地转圈**，也不在 `main.c` 中写死舵机动作；`MEMU_Run()` 在 `WAIT_START_CENTER` 收到 `ARRIVED` 后把夹爪合拢到 50°（`MEMU_CLAW_CLOSE_DEG`），等待 500ms 进入搜索。
+> 上电时小车位于 1 号位置、车头朝 3 号位置（初始航向 90°），通过 `Drive_GoTo_Angle` 闭环前往场地中心并转到 45°；普通运动保留 T 型加减速速度控制，串口仍通过 `WULIAO`/`CHANGDI` 及 PE7 的 `RED`/`BLUE` 切换摄像头模式。
+> 到达中心后**不再原地转圈**，也不在 `main.c` 中写死舵机动作；`MEMU_Run()` 在 `WAIT_START_CENTER` 收到 `ARRIVED` 或 `IDLE` 后把夹爪合拢到 50°（`MEMU_CLAW_CLOSE_DEG`），等待 500ms 进入搜索。
 
 ### 6.2 底盘控制：`Drive_Update()`
 
@@ -389,21 +390,35 @@ flowchart TD
 | `DRIVE_LEFT_ENCODER_FORWARD_SIGN` | -1 | 左编码器方向统一 |
 | `DRIVE_RIGHT_ENCODER_FORWARD_SIGN` | 1 | 右编码器方向统一 |
 | `DRIVE_IMU_TO_FIELD_SIGN` | -1.0 | IMU 角度 → 场地航向 |
-| `DRIVE_MAX_FORWARD_RPM` | 80 | 最大前进转速 |
+| `DRIVE_MAX_FORWARD_RPM` | 80 | 最大前进/轮速（轮速限幅 -80 ~ +80 RPM） |
 | `DRIVE_MIN_FORWARD_RPM` | 18 | 最小前进转速 |
 | `DRIVE_MAX_TURN_RPM` | 45 | 原地转向最大转速 |
 | `DRIVE_MIN_TURN_RPM` | 8 | 原地转向最小转速 |
 | `DRIVE_CONTINUOUS_TURN_RPM` | 30 | 连续旋转转速 |
 | `DRIVE_MAX_STEERING_RPM` | 30 | 差速纠偏（视觉伺服/慢速转圈）最大转速（内部宏） |
+| `DRIVE_ACCEL_RPM_PER_S` | 300.0 | T 型加减速的软件加速斜率（RPM/s） |
+| `DRIVE_DECEL_RPM_PER_S` | 300.0 | T 型加减速的软件减速斜率（RPM/s） |
+| `DRIVE_MOTOR_ACCELERATION` | 0 | 驱动器速度模式 acc=0（不再叠加内部曲线，T 型轮廓由 STM32 软件完成） |
+| `DRIVE_MOTOR_STOP_ACCELERATION` | 255 | 故障/最终停止帧使用的最大减速度档 |
+| `DRIVE_PROFILE_MAX_DT_MS` | 40 | 轮廓积分最大补步时间 |
 | `DRIVE_HEADING_KP_DEFAULT` | 0.70 | 航向 P |
 | `DRIVE_HEADING_KD_DEFAULT` | 0.28 | 航向 D |
 | `DRIVE_DISTANCE_KP_DEFAULT` | 1.0 | 距离 P |
 
+**速度控制与 T 型加减速**：
+
+- `drive_set_wheel_speeds()` 在每次 20ms 控制周期对左右轮目标速度做软件轮廓积分：加速 = `DRIVE_ACCEL_RPM_PER_S`，减速/换向 = `DRIVE_DECEL_RPM_PER_S`，形成梯形（T 型）速度曲线；
+- 定点导航在接近目标时用 `drive_forward_brake_limit_rpm()` 按刹车距离限制目标前进速度；纯转向同样按剩余角度限制目标转向速度，保证末段线性减速到接近 0 再停车；
+- `Drive_Stop()` 正常停车按减速轮廓平滑降到 0；`DRIVE_STATE_ERROR`/故障状态或内部控制状态切换仍发送最大减速度停车帧；
+- 驱动器速度模式 `acc=0`，避免电机内部加减速曲线与 STM32 软件轮廓叠加造成迟滞；
+- 普通运动轮速上限 ±80 RPM。按 `DRIVE_WHEEL_TRAVEL_PER_REV_MM = 280mm` 换算，80 RPM 对应约 `80 × 280 / 60 = 373mm/s`（0.37m/s）；
+- 张大头 Emm42_V5.0 步进闭环驱动器说明书标称最高转速 `0.1~3000RPM+`（每个电机参数不同最高转速不同），协议速度模式范围为 `0.0~3000.0RPM`；实际车辆带载最高转速受供电电压、电流、负载与加减速影响，应以实车测试为准，`±80 RPM` 处于很安全的范围内。
+
 补充能力（[`Car_drive.h`](stm32_code/code/Function/Car_drive.h)）：
 
-- `Drive_SpinContinuous(rpm)`：慢速原地连续旋转（搜索用，当前 `-6 RPM`，约 18°/s）；
+- `Drive_SpinContinuous(rpm)`：原地连续旋转搜索（当前 `-15 RPM`，约 44.6°/s，转一圈约 8s）；
 - `Drive_ForwardSteer(forward_rpm, steer_rpm)`：视觉伺服前进 + 差速纠偏，可逐帧更新；
-- `Drive_SetForwardSpeed(rpm)`：固定直线基准转速（场地阶段固定 80 RPM，传 0 恢复按剩余距离自动调速）。
+- `Drive_SetForwardSpeed(rpm)`：固定直线基准转速（场地阶段 `MEMU_FIELD_CRUISE_RPM` 目标为 100 RPM，但会被普通轮速上限限幅到 80 RPM；传 0 恢复按剩余距离自动调速；允许范围 0~80 RPM）。
 
 场地坐标定义：
 
@@ -425,12 +440,12 @@ stateDiagram-v2
   MOVING_TO_TARGET --> ALIGNING_TO_PATH: 航向误差大于 35°
   MOVING_TO_TARGET --> SETTLING_AT_TARGET: 距离小于 20mm
   MOVING_TO_TARGET --> MOVING_TO_TARGET: 距离 P + 航向 PD 差速前进
-  SETTLING_AT_TARGET --> ALIGNING_TO_PATH: 停稳 350ms 后位置超差
-  SETTLING_AT_TARGET --> ALIGNING_FINAL_HEADING: 停稳且位置合格
+  SETTLING_AT_TARGET --> ALIGNING_TO_PATH: 停稳 200ms 后位置超差
+  SETTLING_AT_TARGET --> ALIGNING_FINAL_HEADING: 停稳 200ms 且位置合格
   ALIGNING_FINAL_HEADING --> VERIFYING_ARRIVAL: 航向误差小于 2°
   VERIFYING_ARRIVAL --> ALIGNING_TO_PATH: 位置超差
   VERIFYING_ARRIVAL --> ALIGNING_FINAL_HEADING: 角度超差
-  VERIFYING_ARRIVAL --> ARRIVED: 停稳 350ms 后复检通过
+  VERIFYING_ARRIVAL --> ARRIVED: 停稳 200ms 后复检通过
   ARRIVED --> [*]
 ```
 
@@ -455,27 +470,27 @@ flowchart TD
   E -- "否" --> G{"轮次"}
   G -- "第 1 轮" --> H["只选 1 个绿色<br/>X 对准窗口 290~320"]
   G -- "第 2 轮" --> I["只选橙色<br/>窗口内必须纯橙 X/Y 260~330"]
-  G -- "第 3 轮起" --> J["窗口 X/Y 260~330<br/>允许组合：仅橙 / 仅绿 / 仅黑 / 绿+黑"]
+  G -- "第 3 轮起" --> J["窗口 X/Y 260~330<br/>允许组合：仅橙 / 仅绿 / 仅黑 / 绿+黑<br/>橙色优先；单次搬运只允许带一个橙色"]
   H --> K{"存在可选目标?"}
   I --> K
   J --> K
-  K -- "否" --> L["慢速原地转圈搜索（-6 RPM，22s 超时）"]
+  K -- "否" --> L["原地转圈搜索（-15 RPM，22s 超时）"]
   L --> D
   K -- "是" --> M["停车测距采样：5 样本/30 帧，去极值平均"]
   M --> N{"距离 >300mm 且未预前进?"}
   N -- "是" --> N1["直线预前进 (距离-300)mm，重新对准"]
   N1 --> D
   N -- "否" --> O["按目标类型开爪（绿/黑用抓绿，橙用抓橙）<br/>→ 按测距前进 → 低头 45° 预检"]
-  O --> P{"预检 3 好帧（最多 10 帧/2 坏帧）"}
+  O --> P{"预检连续 5 好帧（最多 10 帧/2 坏帧）"}
   P -- "失败" --> P1["大开爪 25° → 后退 200 → 合爪 → 前撞 250<br/>→ 抬头 → 再后退 120 → 回 TRACKING"]
   P1 --> D
-  P -- "通过" --> Q["合爪 50° → 复检（10 帧内 3 帧成功）"]
+  P -- "通过" --> Q["合爪 50°，延时 200ms 排空旧帧<br/>→ 复检（10 帧内连续 5 帧成功）"]
   Q --> R{"复检通过?"}
   R -- "否" --> R1["大开爪 25° → 后退 200 → 合爪 → 前撞 250<br/>→ 抬头 → 记黑名单 → 回 SEARCH"]
   R1 --> D
   R -- "是" --> S["橙色成功帧过半 → 伤员<br/>否则普通/核心"]
-  S --> T["发送 CHANGDI，切场地模式，直线速度固定 80 RPM"]
-  T --> U["导航到左右投放区中点 (1600,600)"]
+  S --> T["发送 CHANGDI，切场地模式，直线速度固定 100 RPM"]
+  T --> U["导航到左右投放区中点 (1600,800)"]
   U --> V["摆正 -90° → 视觉伺服接近选中的 11/12 区"]
   V --> W["到位后摆正 -90° → 大开爪 25° → 推进 150mm<br/>→ 后退 150mm → 合爪 50° → 后退 200mm"]
   W --> X["按类别校准里程计到区域1/区域2 坐标"]
@@ -485,7 +500,7 @@ flowchart TD
 ```
 
 > `START_FLAG` 在投放阶段“推进 150mm”到达后置 1；`g_delivered_count` 同步加 1，用来区分第 1 轮 / 第 2 轮 / 第 3 轮起。
-> 预检/复检失败动作组：**大开爪（25°）→ 后退 200mm → 合爪（50°）→ 前进 250mm 撞一下** → 夹爪回 50°、摄像头回 70°；预检失败会再后退 120mm 回 `TRACKING`，复检失败记黑名单后回 `SEARCH`。
+> 预检/复检失败动作组：**大开爪（25°）停 200ms → 后退 200mm → 合爪（50°）停 200ms → 前进 250mm 撞一下** → 夹爪回 50°、摄像头回 70°；预检失败会再后退 120mm 回 `TRACKING`，复检失败记黑名单后回 `SEARCH`。
 
 ### 6.5 物料选取规则
 
@@ -493,7 +508,8 @@ flowchart TD
 
 - **第 1 轮**（`START_FLAG == 0`，`g_delivered_count == 0`）：只抓一个绿色目标；
 - **第 2 轮**（`g_delivered_count == 1`）：只抓橙色，窗口内必须纯橙，复检也只接受纯橙且整帧无蓝色；
-- **第 3 轮起**（`g_delivered_count >= 2`）：绿色、橙色、黑色都可作为抓取目标；进入窗口的允许组合为 **仅橙 / 仅绿 / 仅黑 / 绿+黑**；
+- **单次搬运橙色数量限制**：每一趟“从物料到场地的搬运”最多携带一个橙色物料；复检时若爪口窗口内出现两个及以上橙色，或其他类型与橙色混在一起，该帧判失败；成功投放后下一趟仍然**橙色优先**，不会整局禁用橙色；
+- **第 3 轮起**（`g_delivered_count >= 2`）：绿色、橙色、黑色都可作为抓取目标，橙色优先；进入窗口的允许组合为 **仅橙 / 仅绿 / 仅黑 / 绿+黑**；
 - **蓝色**任何轮次都不作为抓取目标，只做蓝色撞开。
 
 **首轮目标选择**（`MEMU_FindBestGreenTarget`）：
@@ -508,6 +524,7 @@ flowchart TD
 
 - 候选先过滤：排除蓝色；第 2 轮只允许橙色；按类别锁定过滤；
 - 优先级：非黑名单 → 橙色最优先（有非黑名单橙色时只在橙色里选）→ 孤立优先 → 先 x 后 y（x 离 320 最近，x 误差相差 ≤20px 同档后选 y 最大）；
+- 单次搬运中的橙色数量限制在复检阶段执行：复检窗口内出现多个橙色时判失败，不会把多个橙色一起带到场地；投放完成后下一趟仍按橙色优先选择；
 - 类别锁定：选定橙色锁定橙色，选定绿/黑锁定绿/黑；锁定失效后清锁重试一次；
 - 窗口冲突由 `MEMU_AdjustSecondaryTargetGroup` 按 X/Y 偏差小步挪车隔离；
 - 每次对准/小步移动到达后，`WAIT_TARGET_ADJUST` 先等待 `MEMU_ADJUST_SETTLE_MS = 100ms` 画面稳定窗口，丢弃窗口内旧帧再回 `TRACKING`。
@@ -537,10 +554,10 @@ flowchart TD
   E -- "否" --> H["按目标类型开爪：绿/黑→抓绿 40°，橙→抓橙 35°，等 500ms"]
   H --> I["按平均距离前进"]
   I --> J["摄像头降到 45°，松开画面锁定"]
-  J --> K{"合爪前预检：连续 3 帧只有目标一块"}
+  J --> K{"合爪前预检：连续 5 帧只有目标一块"}
   K -- "否（2 坏帧/10 帧超时）" --> K1["大开爪 25° → 后退 200 → 合爪 → 前撞 250 → 抬头 → 再后退 120，回 TRACKING"]
-  K -- "是" --> L["合爪到 50°，等 500ms"]
-  L --> M["进入复检"]
+  K -- "是" --> L["合爪到 50°，等 500ms 后再延时 200ms 排空旧帧"]
+  L --> M["进入复检，只统计之后到达的新帧"]
 ```
 
 要点：
@@ -551,13 +568,13 @@ flowchart TD
 - 抓取前进期间 `g_capture_frame_lock = 1` 冻结画面解析，避免识别到其他物资；
 - 预检失败时不进入抓取：执行“大开爪 → 后退 200 → 合爪 → 前撞 250 → 抬头 → 后退 120”，再经 `WAIT_TARGET_ADJUST` 回 `TRACKING` 重新对准；
 - 远距离预前进每次抓取只做一次，在复检失败撞出/撤离/蓝色撞开阶段重新允许；
-- 预检计数：`MEMU_PRECHECK_REQUIRED_FRAMES = 3`、最多 `MEMU_PRECHECK_MAX_FRAMES = 10` 帧、坏帧上限 `MEMU_PRECHECK_BAD_LIMIT = 2`。
+- 预检计数：`MEMU_PRECHECK_REQUIRED_FRAMES = 5`（必须连续 5 帧通过，坏帧会清零连续计数）、最多 `MEMU_PRECHECK_MAX_FRAMES = 10` 帧、坏帧上限 `MEMU_PRECHECK_BAD_LIMIT = 2`。
 
 ### 6.7 复检与失败回退
 
 ```mermaid
 flowchart TD
-  A["合爪 50° 停稳，开始复检"] --> B["累计新帧，最多 10 帧"]
+  A["合爪 50° 停稳，再延时 200ms 排空旧帧，只取之后新帧"] --> B["累计新帧，最多 10 帧"]
   B --> C{"本帧通过"}
   C -- "第 1 轮" --> D["复检窗口内恰好 1 个目标且为绿色"]
   C -- "第 2 轮" --> E["复检窗口内纯橙，且整帧无蓝色"]
@@ -565,17 +582,17 @@ flowchart TD
   D --> G{"通过"}
   E --> G
   F --> G
-  G -- "是" --> H["成功帧 +1；若含橙色，橙色成功帧 +1"]
-  G -- "否" --> I["继续"]
-  H --> J{"成功帧 ≥ 3"}
+  G -- "是" --> H["连续成功帧 +1；若含橙色，橙色连续成功帧 +1"]
+  G -- "否" --> I["连续成功帧清零"]
+  H --> J{"连续成功帧 ≥ 5"}
   I --> J
   J -- "是" --> K["橙色成功帧 > 成功帧/2 → 伤员<br/>否则普通/核心"]
   K --> L["发 CHANGDI，进入投放"]
   J -- "否" --> M{"已处理 10 帧"}
   M -- "否" --> B
-  M -- "是" --> N["目标记入失败黑名单；大开爪 25°，等 500ms"]
-  N --> O["后退 200mm → 合爪 50° → 前进 250mm 撞一下"]
-  O --> P["夹爪回 50°，摄像头回 70°"]
+  M -- "是" --> N["目标记入失败黑名单；大开爪 25°，等 200ms"]
+  N --> O["后退 200mm → 合爪 50° 等 200ms → 前进 250mm 撞一下"]
+  O --> P["夹爪回 50°、摄像头回 70°，等 200ms"]
   P --> Q["丢弃旧帧，回到 SEARCH"]
 ```
 
@@ -585,8 +602,8 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-  A["发 CHANGDI，切到左右投放区帧 11/12"] --> B["直线速度固定 80 RPM，摄像头 70°"]
-  B --> C["导航到左右投放区中点 (1600,600)"]
+  A["发 CHANGDI，切到左右投放区帧 11/12"] --> B["直线速度固定 100 RPM，摄像头 70°"]
+  B --> C["导航到左右投放区中点 (1600,800)"]
   C --> D["到达后 Go_mm(0, -90°) 摆正车身"]
   D --> E["FIELD_APPROACH：夹爪保持合拢 50°，视觉伺服"]
   E --> F["按类别选投放区：橙(伤员)→t=12<br/>绿/黑→t=11，结果保持 500ms"]
@@ -594,10 +611,11 @@ flowchart TD
   G --> H{"选中投放区 Y ≥ 330"}
   H -- "否" --> I{"超过 6s"}
   I -- "是" --> J["停车 + ERROR"]
-  I -- "否" --> K["继续前进：Y≥280 时由 50 RPM 降到 25 RPM"]
+  I -- "否" --> K["继续前进：Y≥280 时由 40 RPM 降到 20 RPM"]
   K --> E
   H -- "是" --> L["停车，摆正到 -90°，大开爪 25° 等 500ms"]
-  L --> M["沿 -90° 前进 150mm 推进物资"]
+
+  L --> M["沿对应投放姿态前进 150mm 推进物资"]
   M --> N["START_FLAG = 1，g_delivered_count++，后退 150mm 离开投放点"]
   N --> O["合爪 50°，后退 200mm 撤离"]
   O --> P["按物料类别把里程计校准到<br/>区域1 (1450,600) 或区域2 (1750,600)"]
@@ -606,11 +624,13 @@ flowchart TD
   R --> S["清空黑名单/蓝色计数/预检计数，回到 SEARCH"]
 ```
 
+> 所有轮次统一先导航到投放区中点 (1600,800)，摆正 -90° 后由视觉伺服靠近投放区，投放推进/后退沿 -90° 方向。
+
 ### 6.9 蓝色撞开
 
 **蓝色撞开（BLUE_KNOCK）**：不对蓝色做对准/避让。当蓝色中心与某个“本轮允许的物料目标”中心在 X/Y 方向都相差 ≤ 60px，且两者中较近的那个 `y ≥ 240` 时，执行撞开：
 
-- 本轮允许的配对类型：第 1 轮绿色、第 2 轮橙色、第 3 轮起绿色/橙色/黑色；
+- 本轮允许的配对类型：第 1 轮绿色、第 2 轮橙色、第 3 轮起绿色/黑色（橙色仅在尚未成功抓取投放橙色时允许）；
 - 夹爪先合拢到 50°，等待 500ms 后按较近目标测距前进：`clamp(测距-40, 80, 400)`，无测距退回 150mm；
 - 撞开完成后丢弃旧帧，回 `SEARCH` 重新判断；
 - 每轮最多撞 `MEMU_BLUE_KNOCK_MAX = 3` 次，新轮次清零（投放后重置）。
@@ -722,7 +742,8 @@ sequenceDiagram
 | 目标选择 | `MEMU_ADJUST_SETTLE_MS` | 调整后画面稳定窗口 100ms |
 | 对准 | `MEMU_TARGET_ALIGN_INIT_PX_PER_DEG` | 初始 px/deg（10） |
 | 对准 | `MEMU_TARGET_ALIGN_MIN/MAX_DEG` | 单步转角限制 2°~20° |
-| 搜索 | `MEMU_SEARCH_SPIN_RPM` | 慢速转圈搜索 -6 RPM |
+
+| 搜索 | `MEMU_SEARCH_SPIN_RPM` | 原地转圈搜索 -15 RPM（约 44.6°/s） |
 | 搜索 | `MEMU_SEARCH_SPIN_MAX_MS` | 搜索超时 22000ms |
 | 夹取 | `MEMU_CAPTURE_DISTANCE_SAMPLES` | 测距样本数 5 |
 | 夹取 | `MEMU_CAPTURE_LONG_DISTANCE_MM` | 远距离预前进阈值 300mm |
@@ -730,27 +751,33 @@ sequenceDiagram
 | 夹取 | `MEMU_CAPTURE_DISTANCE_OFFSET_MM` | 测距前进补偿 0mm |
 | 夹取 | `MEMU_CLAW_MOUTH_WIDTH_MM` / `MEMU_ISOLATE_MARGIN_MM` | 夹爪有效宽度 120mm / 余量 20mm |
 | 夹取 | `MEMU_NEAR_ISOLATE_RETRY_MAX` | 不孤立最多重试 2 次 |
-| 预检 | `MEMU_PRECHECK_REQUIRED_FRAMES` / `MAX_FRAMES` / `BAD_LIMIT` | 3 好帧 / 10 帧上限 / 2 坏帧 |
+| 预检 | `MEMU_PRECHECK_REQUIRED_FRAMES` / `MAX_FRAMES` / `BAD_LIMIT` | 连续 5 好帧 / 10 帧上限 / 2 坏帧 |
 | 预检 | `MEMU_PRECHECK_BACKOFF_MM` | 预检失败后再后退 120mm |
 | 复检 | `MEMU_INSPECTION_MAX_FRAMES` | 最多复检 10 帧 |
-| 复检 | `MEMU_INSPECTION_REQUIRED_FRAMES` | 需要 3 帧通过 |
+| 复检 | `MEMU_INSPECTION_REQUIRED_FRAMES` | 需要连续 5 帧通过 |
+| 复检 | `MEMU_INSPECTION_DELAY_MS` | 合爪后再延时 200ms 排空旧帧，只取之后新帧 |
 | 恢复 | `MEMU_REJECT_BACKWARD_MM` / `MEMU_REJECT_KNOCK_MM` | 后退 200mm / 前撞 250mm |
 | 蓝色 | `MEMU_BLUE_NEAR_PX` / `MEMU_BLUE_KNOCK_MAX` | 贴近 60px / 每轮最多 3 次 |
 | 蓝色 | `MEMU_BLUE_KNOCK_MIN_FORWARD_MM` / `MAX_FORWARD_MM` | 前撞距离 80~400mm |
 | 蓝色 | `MEMU_BLUE_KNOCK_MIN_Y` / `MEMU_BLUE_KNOCK_DEFAULT_MM` | y≥240 / 无测距前进 150mm |
-| 投放 | `MEMU_FIELD_PLACE1_X/Y_MM` | 区域1 (1450,600) |
-| 投放 | `MEMU_FIELD_PLACE2_X/Y_MM` | 区域2 (1750,600) |
+| 投放 | `MEMU_FIELD_PLACE1_X/Y_MM` | 区域1 校准坐标 (1450,600) |
+| 投放 | `MEMU_FIELD_PLACE2_X/Y_MM` | 区域2 校准坐标 (1750,600) |
+| 投放 | `MEMU_FIELD_PLACE_MID_X/Y_MM` | 定点导航中点 (1600,800) |
+| 投放 | `MEMU_FIELD_CRUISE_RPM` | 场地阶段固定直线速度 100 RPM |
+| 投放 | `MEMU_FIELD_APPROACH_RPM` / `MEMU_FIELD_SLOW_RPM` | 视觉伺服巡航 40 RPM / 末段 20 RPM |
 | 投放 | `MEMU_FIELD_RED_Y_MIN` | 投放区到位判据 y≥330 |
 | 投放 | `MEMU_FIELD_APPROACH_TIMEOUT_MS` | 视觉伺服超时 6s |
 | 投放 | `MEMU_FIELD_PUSH_FORWARD_MM` | 推进 150mm |
 | 投放 | `MEMU_FIELD_BACK_OFF_MM` | 后退 150mm |
 | 投放 | `MEMU_FIELD_RETREAT_MM` | 撤离 200mm |
-| 舵机稳定 | `MEMU_SERVO_SETTLE_MS` | 夹爪/镜头动作等待 500ms |
+| 舵机稳定 | `MEMU_SERVO_SETTLE_MS` | 夹爪/镜头动作等待 500ms（正常流程） |
 | 夹爪姿态 | `MEMU_CLAW_CLOSE_DEG` | 合爪 50° |
 | 夹爪姿态 | `MEMU_CLAW_OPEN_GREEN_DEG` | 抓取绿色物料姿态 40° |
 | 夹爪姿态 | `MEMU_CLAW_OPEN_ORANGE_DEG` | 抓取橙色物料姿态 35° |
 | 夹爪姿态 | `MEMU_CLAW_OPEN_BIG_DEG` | 大开姿态 25°（预检/复检失败、投放释放） |
 | 俯仰角度 | `MAIN_CAMERA_Y_SEARCH/INSPECTION/FIELD_DEG` | 70° / 45° / 70° |
+
+> 导航位置稳定/复核等待、预检/复检失败动作组里大开爪/合爪后的等待时间，当前直接写为 `200ms`（未使用宏定义）。
 
 ### 9.4 舵机
 
@@ -806,7 +833,7 @@ PWM 脉宽范围 `500~2500us` 对应 `0~180°`。`servo.c` 还提供 `Servo_Task
 - 预检/复检失败执行“大开爪 → 后退 200mm → 合爪 → 前进 250mm 撞一下”；预检失败会额外后退 120mm 回 `TRACKING`，复检失败记黑名单后回 `SEARCH`；
 - 成簇撞散（SMASH）已取消：没有 `RESCUE_SMASH_*` 状态，也不再使用 `MEMU_SMASH_*` 宏；
 - 蓝色始终不作为抓取目标；蓝色撞开只与“本轮允许的物料类型”配对；
-- 第 1 轮只抓一个绿色，第 2 轮只抓橙色，第 3 轮起允许绿色/橙色/黑色（允许组合：仅橙 / 仅绿 / 仅黑 / 绿+黑）；
+- 第 1 轮只抓一个绿色，第 2 轮只抓橙色，第 3 轮起允许绿色/橙色/黑色且橙色优先；单次从物料到投放区的搬运最多携带一个橙色（复检窗口出现多个橙色判失败），后续趟仍可继续按橙色优先选择；
 - STM32 上电后按 PE7 电平向 USART3 发送一次 `RED`/`BLUE`；当前 MaixCAM2 视觉代码只解析 `WULIAO`/`CHANGDI`，如需视觉端响应 RED/BLUE 需扩展协议解析；
 - `START_IN_ZONE_MODE` 默认 `0`；仅上板调试场地模式时改为 `1`；
 - 当前 `CHANGDI` 模式使用红垫+黑线 LAB 阈值与滤波，不加载 `changdi_yolo11` 场地模型；

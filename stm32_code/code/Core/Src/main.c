@@ -131,8 +131,8 @@ int main(void)
   MX_TIM3_Init();
   /* USER CODE BEGIN 2 */
 
-	/* 启动串口1中断接收：接收 VOFA+ 下发的 PID 参数 */
-	(void)HAL_UART_Receive_IT(&huart1, &g_vofa_rx_byte, 1U);
+//	/* 启动串口1中断接收：接收 VOFA+ 下发的 PID 参数 */
+//	(void)HAL_UART_Receive_IT(&huart1, &g_vofa_rx_byte, 1U);
 
 	if (CAM_Init() != HAL_OK)
 	{
@@ -229,12 +229,12 @@ int main(void)
     /* 救援任务：搜索/跟踪/抓取/运送/投放 */
     MEMU_Run();
 
-    /* 每 20ms 通过串口1上传航向/距离误差给 VOFA+ */
-    if ((uint32_t)(HAL_GetTick() - g_vofa_last_upload_tick) >= 20U)
-    {
-      g_vofa_last_upload_tick = HAL_GetTick();
-      VOFA_Upload();
-    }
+//    /* 每 20ms 通过串口1上传航向/距离误差给 VOFA+ */
+//    if ((uint32_t)(HAL_GetTick() - g_vofa_last_upload_tick) >= 20U)
+//    {
+//      g_vofa_last_upload_tick = HAL_GetTick();
+//      VOFA_Upload();
+//    }
 
     HAL_Delay(1);
   }

@@ -11,13 +11,13 @@ try:
     from . import black
     from .distance import DistanceEstimator
     from .protocol import (CommandParser, CLASS_TYPES, encode_frame,
-                           encode_zone_frame, encode_zone_sides)
+                           encode_zone_frame)
 except ImportError:
     import config
     import black
     from distance import DistanceEstimator
     from protocol import (CommandParser, CLASS_TYPES, encode_frame,
-                          encode_zone_frame, encode_zone_sides)
+                          encode_zone_frame)
 
 
 DFL_OUTPUT = "/model.23/dfl/conv/Conv_output_0"  # 边框四方向距离输出的节点名
@@ -25,8 +25,8 @@ SCORE_OUTPUT = "/model.23/Sigmoid_output_0"  # 各 anchor 类别得分输出的�
 STRIDES = (8, 16, 32)  # YOLO11 三个检测头的下采样步长
 MAX_NMS_CANDIDATES = 300  # 进入 NMS 的最大候选框数,控制计算量
 MODE_TARGET = 1  # 模式 1:目标(物资/伤员/危险品)检测
-MODE_ZONE = 2  # 模式 2:当前场地色块(红/蓝) + 黑色边界;输出左=11/右=12
-START_IN_ZONE_MODE = 0  # 开机是否直接进入模式 2(1=开机就场地色/黑识别,0=先停在模式 1)
+MODE_ZONE = 2  # 模式 2:当前场地色块(红/蓝) + 黑色边界;只发送黑色中心(2,x,y,0)
+START_IN_ZONE_MODE = 1  # 开机是否直接进入模式 2(1=开机就场地色/黑识别,0=先停在模式 1)
 
 
 class Detection:
@@ -843,106 +843,33 @@ def detect_targets(detector, frame, distance_estimator, target_lock=None,
     return encode_frame(detections, width, height)
 
 
-def _field_fallback_sides(field_blobs):
-    """黑线丢失时用场地色块估计左右两侧。
+def detect_zone(frame, width, height, black_filter, field_color="blue"):
+    """场地模式:只识别黑色分界线中心,发送黑色中心坐标。
 
-    场地图上的左右色块通常仍被黑色分界线物理隔开。取质心 x 相邻色块之间
-    最大的空隙作为左右分界,左右各取面积最大的色块;只有一块场地时,
-    两侧都用同一个色块,至少保证 STM32 还能按场地 y 接近并停车。
-    """
-    if not field_blobs:
-        return None, None
-    ordered = sorted(field_blobs, key=lambda blob: blob.cxf())
-    if len(ordered) == 1:
-        return ordered[0], ordered[0]
-    split_index = 1
-    best_gap = -1.0
-    for index in range(1, len(ordered)):
-        gap = ordered[index].cxf() - ordered[index - 1].cxf()
-        if gap > best_gap:
-            best_gap = gap
-            split_index = index
-    left_group = ordered[:split_index]
-    right_group = ordered[split_index:]
-    left = max(left_group, key=lambda blob: blob.pixels())
-    right = max(right_group, key=lambda blob: blob.pixels())
-    return left, right
-
-
-def detect_zone(frame, width, height, black_filter, left_filter, right_filter,
-                field_color="blue"):
-    """场地模式:用黑色分界线把场地色块分成左右两块,只上报左右中心。
-
-    黑线确认后把当前场地色(红/蓝)按黑色中心 x 分成左右两块;黑线缺失或
-    只有一侧色块时,用色块回退估计/补齐左右两侧,继续输出 11/12,保证 STM32
-    仍能按场地 y 停车。黑线和色块都没有 -> (0)。
-    左右一起发:(11,lx,ly,0,12,rx,ry,0)。
-    场地色(1)/黑色(2)只作内部标记,不再发送。
+    使用与 black_center 相同的黑线中心逻辑:黑线左右两侧都要有当前场地色,
+    黑线与紫色边框粘连时按行拆出中间黑条。输出 (2,x,y,0),没有黑线输出 (0)。
     """
     now = time.monotonic()
     field_lab, field_pixels_min, _ = _field_thresholds(field_color)
 
-    # ---- 黑色分界线(内部自带 空间滤波 + 场地色门限 + 时间滤波) ----
+    # ---- 黑色分界线(内部自带 左右场色约束 + 空间滤波 + 时间滤波) ----
     black_tracked = black.detect_black(
         frame, width, height, black_filter, now,
         field_lab=field_lab, field_pixels_min=field_pixels_min,
     )
-
-    # ---- 场地色块:不合并,靠黑线分成左右 ----
-    field_blobs = black.collect_blobs(frame, field_lab, field_pixels_min,
-                                      width, height, merge=False)
-    left_blob = right_blob = None
-    if black_tracked is not None:
-        bx, by, bw, bh = black_tracked
-        line_x = bx + bw / 2.0
-        for blob in field_blobs:
-            if blob.cxf() < line_x:  # 质心在黑线左边
-                if left_blob is None or blob.pixels() > left_blob.pixels():
-                    left_blob = blob
-            else:
-                if right_blob is None or blob.pixels() > right_blob.pixels():
-                    right_blob = blob
-    elif config.ZONE_BLACK_MISSING_FALLBACK:
-        # 黑线丢失时不直接放弃：用场地色块估计左右，继续给 11/12
-        left_blob, right_blob = _field_fallback_sides(field_blobs)
-    # 黑线存在但只识别到一侧色块时也补齐，保证 STM32 始终有场地 y 可用
-    if config.ZONE_BLACK_MISSING_FALLBACK and (left_blob is None or right_blob is None):
-        fallback_left, fallback_right = _field_fallback_sides(field_blobs)
-        if left_blob is None:
-            left_blob = fallback_left
-        if right_blob is None:
-            right_blob = fallback_right
-
-    left_tracked = left_filter.update(left_blob, now)
-    right_tracked = right_filter.update(right_blob, now)
-
-    # ---- 画图:原始场地色块细框 + L/R 跟踪框(黑线绿框由 detect_black 画) ----
-    raw_color = ((0, 0, 255) if str(field_color).lower() == "blue"
-                 else (255, 0, 0))
-    for blob in field_blobs:
-        frame.draw_rect(blob.x(), blob.y(), blob.w(), blob.h(),
-                        color=image.Color.from_rgb(*raw_color), thickness=1)
-    items = ((left_tracked, (0, 120, 255), "L"),
-             (right_tracked, (0, 220, 220), "R"))
-    for item, color, tag in items:
-        if item is None:
-            continue
-        tx, ty, tw, th = item
-        frame.draw_rect(tx, ty, tw, th, color=image.Color.from_rgb(*color), thickness=3)
-        frame.draw_string(tx, max(0, ty - 18),
-                          "{} {}x{}".format(tag, tw, th),
-                          color=image.Color.from_rgb(*color))
-        frame.draw_rect(int(tx + tw / 2) - 5, int(ty + th / 2) - 5, 10, 10,
-                        color=image.Color.from_rgb(255, 255, 0), thickness=2)
-
-    # ---- 左右一起发:(11,lx,ly,0,12,rx,ry,0);任一侧缺失则 (0) ----
-    if left_tracked is None or right_tracked is None:
+    if black_tracked is None:
         return encode_zone_frame(None, width, height)
-    lx, ly, lw, lh = left_tracked
-    rx, ry, rw, rh = right_tracked
-    return encode_zone_sides(
-        {"class_id": 2, "x": lx, "y": ly, "w": lw, "h": lh, "line": 0},
-        {"class_id": 3, "x": rx, "y": ry, "w": rw, "h": rh, "line": 0},
+
+    bx, by, bw, bh = black_tracked
+    center_x = int(round(bx + bw / 2.0))
+    center_y = int(round(by + bh / 2.0))
+    frame.draw_string(
+        bx, max(0, by - 18),
+        "BLACK CENTER ({},{})".format(center_x, center_y),
+        color=image.Color.from_rgb(0, 255, 0),
+    )
+    return encode_zone_frame(
+        {"class_id": 1, "x": bx, "y": by, "w": bw, "h": bh, "line": 0},
         width,
         height,
     )
@@ -980,8 +907,6 @@ def main():
     ))
     last_log_time = 0.0  # 用于限制打印频率:每秒最多输出一条帧数据
     black_filter = black.BlackFilter()  # 模式 2 黑色分界线的时间滤波器
-    left_filter = black.BlackFilter()  # 黑线左侧场地色块
-    right_filter = black.BlackFilter()  # 黑线右侧场地色块
     target_lock_filter = TargetLockFilter()  # 模式 1 摄像头端目标锁
     field_memory_filter = FieldMemoryFilter()  # 模式 1 强证据短记忆
     second_round = False  # 第一轮绿色；经过一次场地后进入第二轮
@@ -995,8 +920,6 @@ def main():
             if command == "WULIAO":
                 mode = MODE_TARGET
                 black_filter.reset()
-                left_filter.reset()
-                right_filter.reset()
                 if field_mode_seen:
                     second_round = True
                 target_lock_filter.enabled = bool(
@@ -1009,8 +932,6 @@ def main():
                 # 模式 2 走颜色阈值,不需要加载任何模型
                 mode = MODE_ZONE
                 black_filter.reset()
-                left_filter.reset()
-                right_filter.reset()
                 field_mode_seen = True
                 target_lock_filter.reset()
                 field_memory_filter.reset()
@@ -1020,8 +941,6 @@ def main():
                 if new_color != field_color:
                     field_color = new_color
                     black_filter.reset()
-                    left_filter.reset()
-                    right_filter.reset()
                     field_memory_filter.reset()
                 print("FIELD COLOR {}".format(field_color.upper()))
 
@@ -1038,8 +957,6 @@ def main():
                 target_detector.input_width(),
                 target_detector.input_height(),
                 black_filter,
-                left_filter,
-                right_filter,
                 field_color=field_color,
             )
         draw_mode_indicator(frame, mode, field_color)  # 左上角叠加模式编号和场地颜色

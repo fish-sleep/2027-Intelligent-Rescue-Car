@@ -39,15 +39,18 @@ BLACK_LAB = _cfg("BLACK_LAB", (0, 30, 0, 20, -5, 40))
 BLACK_PIXELS_MIN = _cfg("BLACK_PIXELS_MIN", 300)
 BLACK_PIXELS_MAX = _cfg("BLACK_PIXELS_MAX", 20000)
 BLACK_NEAR_RED_MARGIN = _cfg("BLACK_NEAR_RED_MARGIN", 0.15)
+BLACK_REQUIRE_BOTH_SIDES = _cfg("BLACK_REQUIRE_BOTH_SIDES", 1)
+BLACK_SIDE_SEARCH_PX = _cfg("BLACK_SIDE_SEARCH_PX", 80)
+BLACK_SIDE_MIN_ROWS = _cfg("BLACK_SIDE_MIN_ROWS", 1)
 RED_LAB = _cfg("RED_LAB", (12, 65, 28, 75, 8, 45))
 RED_PIXELS_MIN = _cfg("RED_PIXELS_MIN", 300)
 
 ZONE_MIN_FILL = _cfg("ZONE_MIN_FILL", 0.30)
 ZONE_MIN_FILL_BLACK = _cfg("ZONE_MIN_FILL_BLACK", 0.05)
-ZONE_MIN_HITS = _cfg("ZONE_MIN_HITS", 2)
-ZONE_HOLD_MS = _cfg("ZONE_HOLD_MS", 300)
-ZONE_SMOOTH = _cfg("ZONE_SMOOTH", 0.5)
-ZONE_MAX_JUMP_PX = _cfg("ZONE_MAX_JUMP_PX", 140)
+ZONE_MIN_HITS = _cfg("ZONE_MIN_HITS", 1)
+ZONE_HOLD_MS = _cfg("ZONE_HOLD_MS", 0)
+ZONE_SMOOTH = _cfg("ZONE_SMOOTH", 0.9)
+ZONE_MAX_JUMP_PX = _cfg("ZONE_MAX_JUMP_PX", 0)
 # =================================================================
 
 
@@ -91,6 +94,132 @@ def near_red(blob, red, margin):
             and red.y() - my <= cy <= red.y() + red.h() + my)
 
 
+def field_on_both_sides(frame, blob, field_lab, width, height):
+    """黑块左右两侧是否都有当前场地色。
+
+    只认中间的分界条带: 黑块左右边缘外 BLACK_SIDE_SEARCH_PX 内必须找得
+    到场地色; 紫色边框、贴边的黑色小块通常只有一侧有场地色, 会被丢弃。
+    """
+    if not BLACK_REQUIRE_BOTH_SIDES:
+        return True
+    l_min, l_max, a_min, a_max, b_min, b_max = field_lab
+    x0 = int(blob.x())
+    y0 = int(blob.y())
+    x1 = int(blob.x() + blob.w())
+    y1 = int(blob.y() + blob.h())
+    matched_rows = 0
+    for frac in (0.25, 0.5, 0.75):
+        py = int(round(y0 + (y1 - y0) * frac))
+        if py < 0 or py >= height:
+            continue
+        left = False
+        right = False
+        for dx in range(1, max(1, int(BLACK_SIDE_SEARCH_PX)) + 1):
+            px = x0 - dx
+            if px < 0:
+                break
+            rgb = frame.get_pixel(px, py, True)
+            ll, aa, bb = rgb_to_lab(rgb[0], rgb[1], rgb[2])
+            if (l_min <= ll <= l_max and a_min <= aa <= a_max
+                    and b_min <= bb <= b_max):
+                left = True
+                break
+        for dx in range(1, max(1, int(BLACK_SIDE_SEARCH_PX)) + 1):
+            px = x1 + dx
+            if px >= width:
+                break
+            rgb = frame.get_pixel(px, py, True)
+            ll, aa, bb = rgb_to_lab(rgb[0], rgb[1], rgb[2])
+            if (l_min <= ll <= l_max and a_min <= aa <= a_max
+                    and b_min <= bb <= b_max):
+                right = True
+                break
+        if left and right:
+            matched_rows += 1
+    return matched_rows >= max(1, int(BLACK_SIDE_MIN_ROWS))
+
+
+def _run_has_field_both_sides(frame, py, run_start, run_end, field_lab, width):
+    l_min, l_max, a_min, a_max, b_min, b_max = field_lab
+    left = False
+    right = False
+    for dx in range(1, max(1, int(BLACK_SIDE_SEARCH_PX)) + 1):
+        px = run_start - dx
+        if px < 0:
+            break
+        rgb = frame.get_pixel(px, py, True)
+        ll, aa, bb = rgb_to_lab(rgb[0], rgb[1], rgb[2])
+        if (l_min <= ll <= l_max and a_min <= aa <= a_max
+                and b_min <= bb <= b_max):
+            left = True
+            break
+    for dx in range(1, max(1, int(BLACK_SIDE_SEARCH_PX)) + 1):
+        px = run_end + dx
+        if px >= width:
+            break
+        rgb = frame.get_pixel(px, py, True)
+        ll, aa, bb = rgb_to_lab(rgb[0], rgb[1], rgb[2])
+        if (l_min <= ll <= l_max and a_min <= aa <= a_max
+                and b_min <= bb <= b_max):
+            right = True
+            break
+    return left and right
+
+
+class _CandidateBox:
+    def __init__(self, x, y, w, h):
+        self._x, self._y, self._w, self._h = x, y, w, h
+
+    def x(self):
+        return self._x
+
+    def y(self):
+        return self._y
+
+    def w(self):
+        return self._w
+
+    def h(self):
+        return self._h
+
+
+def _scan_middle_strip(frame, blob, field_lab, width, height):
+    """从可能和大片紫色边框粘连的黑块中按行拆分出中间黑条。"""
+    bl_min, bl_max, ba_min, ba_max, bb_min, bb_max = BLACK_LAB
+    x0 = max(0, int(blob.x()))
+    y0 = max(0, int(blob.y()))
+    x1 = min(width - 1, int(blob.x() + blob.w()))
+    y1 = min(height - 1, int(blob.y() + blob.h()))
+    accepted = []
+    for frac in (0.1, 0.25, 0.4, 0.5, 0.6, 0.75, 0.9):
+        py = int(round(y0 + (y1 - y0) * frac))
+        if py < 0 or py >= height:
+            continue
+        run_start = None
+        for px in range(x0, x1 + 2):
+            is_black = False
+            if px <= x1:
+                rgb = frame.get_pixel(px, py, True)
+                ll, aa, bb = rgb_to_lab(rgb[0], rgb[1], rgb[2])
+                is_black = (bl_min <= ll <= bl_max and ba_min <= aa <= ba_max
+                            and bb_min <= bb <= bb_max)
+            if is_black:
+                if run_start is None:
+                    run_start = px
+            elif run_start is not None:
+                if _run_has_field_both_sides(frame, py, run_start, px - 1,
+                                             field_lab, width):
+                    accepted.append((run_start, px - 1, py))
+                run_start = None
+    if not accepted:
+        return None
+    min_x = min(item[0] for item in accepted)
+    max_x = max(item[1] for item in accepted)
+    min_y = min(item[2] for item in accepted)
+    max_y = max(item[2] for item in accepted)
+    return _CandidateBox(min_x, min_y, max_x - min_x + 1, max_y - min_y + 1)
+
+
 class BlackFilter:
     """时间滤波:连续命中确认 + 短暂丢失保持 + 位置平滑 + 跳变重置。"""
 
@@ -117,7 +246,8 @@ class BlackFilter:
         if self.hit > 0:
             cx, cy = bx + bw / 2.0, by + bh / 2.0
             px, py = self.x + self.w / 2.0, self.y + self.h / 2.0
-            if abs(cx - px) + abs(cy - py) > ZONE_MAX_JUMP_PX:
+            if (ZONE_MAX_JUMP_PX > 0
+                    and abs(cx - px) + abs(cy - py) > ZONE_MAX_JUMP_PX):
                 self.reset()  # 跳变:当成新目标重新计数
 
         if self.hit == 0:
@@ -125,6 +255,8 @@ class BlackFilter:
             self.w, self.h = float(bw), float(bh)
             self.hit = 1
             self.last_t = now
+            if ZONE_MIN_HITS <= 1:
+                return (int(bx), int(by), int(bw), int(bh))  # 首帧直接输出
             return None  # 第 1 帧只记账,不输出
 
         self.hit += 1
@@ -174,7 +306,8 @@ class ZoneFilter:
             cx, cy = bx + bw / 2.0, by + bh / 2.0
             px, py = self.x + self.w / 2.0, self.y + self.h / 2.0
             # 类别变了或位置跳太远:当成新目标,重新计数
-            if cid != self.cls or abs(cx - px) + abs(cy - py) > ZONE_MAX_JUMP_PX:
+            if (cid != self.cls or (ZONE_MAX_JUMP_PX > 0
+                    and abs(cx - px) + abs(cy - py) > ZONE_MAX_JUMP_PX)):
                 self.reset()
 
         if self.cls is None:
@@ -183,6 +316,8 @@ class ZoneFilter:
             self.w, self.h = float(bw), float(bh)
             self.hit = 1
             self.last_t = now
+            if ZONE_MIN_HITS <= 1:
+                return (cid, int(bx), int(by), int(bw), int(bh))
             return None  # 第 1 帧只记账,不输出
 
         self.hit += 1
@@ -215,12 +350,19 @@ def detect_black(frame, width, height, black_filter, now=None,
 
     black_blobs = collect_blobs(frame, BLACK_LAB, BLACK_PIXELS_MIN, width, height,
                                 ZONE_MIN_FILL_BLACK, max_pixels=BLACK_PIXELS_MAX)
+    near_red_blobs = []
     if field is None:
         # 没有场地色块就不认黑:只识别"场地色块内"的黑色
         black_blobs = []
     else:
-        black_blobs = [b for b in black_blobs
-                       if near_red(b, field, BLACK_NEAR_RED_MARGIN)]
+        near_red_blobs = [
+            b for b in black_blobs
+            if near_red(b, field, BLACK_NEAR_RED_MARGIN)
+        ]
+        black_blobs = [
+            b for b in near_red_blobs
+            if field_on_both_sides(frame, b, field_lab, width, height)
+        ]
 
     # ---- 画原始候选(调试用,默认关闭,只留最终绿框)----
     if SHOW_RAW_CANDIDATES:
@@ -235,6 +377,13 @@ def detect_black(frame, width, height, black_filter, now=None,
                             color=image.Color.from_rgb(255, 255, 255), thickness=2)
 
     black = max(black_blobs, key=lambda b: b.pixels()) if black_blobs else None
+    if black is None and near_red_blobs:
+        # 紫色边框与黑线粘连时,直接框外可能没有两侧红色;按行拆中间条带。
+        for blob in sorted(near_red_blobs, key=lambda b: b.pixels(), reverse=True):
+            scanned = _scan_middle_strip(frame, blob, field_lab, width, height)
+            if scanned is not None:
+                black = scanned
+                break
     tracked = black_filter.update(black, now)
 
     # ---- 画滤波后的目标 ----

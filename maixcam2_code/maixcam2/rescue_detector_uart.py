@@ -871,12 +871,13 @@ def _field_fallback_sides(field_blobs):
 
 def detect_zone(frame, width, height, black_filter, left_filter, right_filter,
                 field_color="blue"):
-    """场地模式:用黑色分界线把场地色块分成左右两块,只上报左右中心。
+    """场地模式:用黑色分界线把场地色块分成左右两块,上报左右中心和黑线中心。
 
     黑线确认后把当前场地色(红/蓝)按黑色中心 x 分成左右两块;黑线缺失或
     只有一侧色块时,用色块回退估计/补齐左右两侧,继续输出 11/12,保证 STM32
     仍能按场地 y 停车。黑线和色块都没有 -> (0)。
-    左右一起发:(11,lx,ly,0,12,rx,ry,0)。
+    左右一起发:(11,lx,ly,line,12,rx,ry,line),其中 line 复用为黑色中线
+    中心 x 像素(0=未知)，供 STM32 做黑线居中的差速视觉纠偏。
     场地色(1)/黑色(2)只作内部标记,不再发送。
     """
     now = time.monotonic()
@@ -935,14 +936,25 @@ def detect_zone(frame, width, height, black_filter, left_filter, right_filter,
         frame.draw_rect(int(tx + tw / 2) - 5, int(ty + th / 2) - 5, 10, 10,
                         color=image.Color.from_rgb(255, 255, 0), thickness=2)
 
-    # ---- 左右一起发:(11,lx,ly,0,12,rx,ry,0);任一侧缺失则 (0) ----
+    # ---- 左右一起发:(11,lx,ly,line,12,rx,ry,line);任一侧缺失则 (0) ----
     if left_tracked is None or right_tracked is None:
         return encode_zone_frame(None, width, height)
+
+    # line 字段复用为黑色中线中心 x 像素(0=未知)：
+    # 有黑线跟踪结果时优先用黑线中心；黑线缺失但左右色块都在时用两色块
+    # 质心中点近似中线，供 STM32 做“黑线居中”的两轮差速视觉纠偏。
+    line_x = 0
+    if black_tracked is not None:
+        bx, by, bw, bh = black_tracked
+        line_x = int(round(bx + bw / 2.0))
+    elif left_blob is not None and right_blob is not None and left_blob is not right_blob:
+        line_x = int(round((left_blob.cxf() + right_blob.cxf()) / 2.0))
+
     lx, ly, lw, lh = left_tracked
     rx, ry, rw, rh = right_tracked
     return encode_zone_sides(
-        {"class_id": 2, "x": lx, "y": ly, "w": lw, "h": lh, "line": 0},
-        {"class_id": 3, "x": rx, "y": ry, "w": rw, "h": rh, "line": 0},
+        {"class_id": 2, "x": lx, "y": ly, "w": lw, "h": lh, "line": line_x},
+        {"class_id": 3, "x": rx, "y": ry, "w": rw, "h": rh, "line": line_x},
         width,
         height,
     )

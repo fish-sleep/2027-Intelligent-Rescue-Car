@@ -185,6 +185,7 @@ int main(void)
     Error_Handler();
   }
 
+#if !MEMU_FIELD_DEBUG_ENABLE
   /* 初始化时下发一次中心目标，并在进入主循环前等待运动完成。 */
   if (Drive_GoTo_Angle(MAIN_START_CENTER_X_MM,
                        MAIN_START_CENTER_Y_MM,
@@ -207,8 +208,9 @@ int main(void)
     }
     HAL_Delay(1U);
   }
+#endif /* !MEMU_FIELD_DEBUG_ENABLE */
 
-  /* 到达中心后由 MEMU_Run() 执行合爪并进入搜索，这里不再写死舵机动作。 */
+  /* 调试模式上电直接视觉引导；正常模式到达中心后由 MEMU_Run() 进入后续流程。 */
 
 #endif /* MAIN_START_CENTER_ENABLE */
 

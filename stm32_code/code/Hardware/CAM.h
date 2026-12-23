@@ -45,6 +45,7 @@ typedef struct {
     uint8_t color;
     int32_t x;
     int32_t y;
+    /* 旧协议为标定距离；场地模式当前复用为黑色中线中心 x 像素(0=未知)。 */
     int32_t line_mm;
     uint32_t frame_sequence;
 } CAM_ColorTarget;

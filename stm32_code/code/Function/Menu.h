@@ -16,14 +16,6 @@
 #define MEMU_CLAW_OPEN_ORANGE_DEG          (35.0f)
 #define MEMU_CLAW_OPEN_BIG_DEG             (25.0f)
 
-/*
- * 场地视觉引导调试模式：
- *   1 = 上电后不做中心导航、搜索、抓取，直接切 CHANGDI 场地模式接收摄像头
- *       场地帧，用黑色中线做视觉纠偏前往投放区，到达后停车（RESCUE_STOPPED）；
- *   0 = 正常流程：先导航到场地中心，之后复检确认物料后直接视觉引导去投放区。
- */
-#define MEMU_FIELD_DEBUG_ENABLE            (1U)
-
 #ifdef __cplusplus
 extern "C" {
 #endif

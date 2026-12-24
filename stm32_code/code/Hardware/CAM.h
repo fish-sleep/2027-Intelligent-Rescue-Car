@@ -36,6 +36,8 @@ typedef enum {
 /* 场地模式左右投放区（被黑线分开）：11=左侧区域1，12=右侧区域2。 */
 #define CAM_COLOR_ZONE1                 (11U)
 #define CAM_COLOR_ZONE2                 (12U)
+/* 旧版场地帧 (2,x,y,0)：t=2 表示黑色中线（与旧 CAM_COLOR_BLUE 数值相同）。 */
+#define CAM_COLOR_BLACK_LEGACY          (2U)
 #define CAM_MODE_FLAG_TARGET            (0U)
 #define CAM_MODE_FLAG_FIELD             (1U)
 #define CAM_MODE_FLAG_FIELD_LIST        (2U)

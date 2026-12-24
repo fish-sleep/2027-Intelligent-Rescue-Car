@@ -20,7 +20,7 @@
 3. 按轮次搜索并选取物料：**第 1 轮只抓一个绿色，第 2 轮只抓橙色，第 3 轮起允许绿色/橙色/黑色，且橙色优先**；但**单次从物料到投放区的搬运最多只能抓一个橙色**（复检窗口内若出现多个橙色判失败）；蓝色不作为抓取目标，贴近物料时先撞开；
 4. 停车测距采样，距离 >300mm 时先预前进；随后按目标类型选择开爪姿态（绿色/黑色用抓绿姿态，橙色用抓橙姿态），按测距前进，低头预检，确认只有目标一块后合爪；
 5. 合爪后复检，判定“普通/核心/伤员”类别；预检或复检失败执行“大开爪 → 后退 200mm → 合爪 → 前进 250mm 撞一下”；
-6. 发送 `CHANGDI` 切换场地识别，**不再用里程计导航到投放区中点**，直接用黑色中线做两轮差速视觉纠偏前往投放区（黑线暂时丢失时回退用投放区中心）；
+6. 复检确认物料后先按里程计全局位姿和选中的投放区坐标算出方位角，**原地掉头看向投放区**，再发送 `CHANGDI` 切换场地识别，直接用黑色中线做两轮差速视觉纠偏前往投放区（黑线暂时丢失时回退用投放区中心）；
 7. 到位后摆正 -90° → 大开爪 → 推进 150mm → 后退 150mm → 合爪 → 后退 200mm，校准里程计并切回 `WULIAO`、转向 90° 进入下一轮；
 8. 本轮撞散（SMASH）逻辑已取消，搜索阶段不再做“成簇低头撞散”动作。
 
@@ -142,14 +142,15 @@ flowchart LR
 
 ```text
 (11,xL,yL,line,12,xR,yR,line)\r\n   ; 黑线左侧投放区(t=11) + 右侧投放区(t=12)，一帧同时发
-(t,x,y,line)\r\n              ; 旧 4 字段格式仍可解析（t=1 红色 / 2 黑色 / 11 / 12）
-(0)\r\n                       ; 未检测到黑线，或左右任一侧缺失
+(2,x,y,0)\r\n                  ; 旧版黑线帧也可解析：t=2=黑色中线，x/y=黑线中心，第4字段忽略
+(0)\r\n                        ; 未检测到黑线，或左右任一侧缺失
 ```
 
 - 黑色分界线由红垫确认；确认后按黑线中心 x 把红垫拆成左右两块；
 - 左侧 `t=11`（放绿色/黑色普通/核心物资），右侧 `t=12`（放橙色伤员物资）；
 - `line` 字段复用为黑色中线中心 x 像素（0=未知）；黑线缺失但左右色块都在时用两色块质心中点近似；
-- 只有左右两侧都识别到时才输出 8 字段帧，否则输出 `(0)`。
+- 同时兼容旧版摄像头 `(2,x,y,0)`：STM32 将 t=2 识别为黑色中线，x 用于差速纠偏，y 作为旧协议下的减速/到位判据（与投放区 y 阈值 280/330 共用）；
+- 8 字段帧需要左右两侧都识别到才输出，否则输出 `(0)`。
 
 ### 4.3 STM32 → 视觉：命令
 
@@ -340,17 +341,14 @@ flowchart TD
   F --> G["CYZ_Init + CYZ_ZeroAngle：IMU 初始化与归零"]
   G --> H["Drive_Init：电机使能 + 首次位置查询"]
   H --> I["Drive_SetPose(0,0,90°)，START_FLAG = 0"]
-  I --> J{"MEMU_FIELD_DEBUG_ENABLE?"}
-  J -- "1：场地视觉引导调试" --> K1["MEMU_Init：发 CHANGDI、摄像头场地 70°<br/>跳过中心导航，直接进入 FIELD_APPROACH"]
-  J -- "0：正常流程" --> K2["MEMU_Init：发送 WULIAO，状态置 WAIT_START_CENTER"]
-  K2 --> L["Drive_GoTo_Angle(1500,1500, r0=45°, 前进, r1=45°)"]
-  L --> M["循环 Drive_Update + 1ms 直到 ARRIVED"]
-  K1 --> N["进入主循环：Drive_Update + MEMU_Run"]
-  M --> N
+  I --> J["MEMU_Init：发送 WULIAO，状态置 WAIT_START_CENTER"]
+  J --> K["Drive_GoTo_Angle(1500,1500, r0=45°, 前进, r1=45°)"]
+  K --> L["循环 Drive_Update + 1ms 直到 ARRIVED"]
+  L --> M["进入主循环：Drive_Update + MEMU_Run"]
 ```
 
-> 上电中心动作由 [`main.c`](stm32_code/code/Core/Src/main.c) 的 `MAIN_START_CENTER_ENABLE` 控制；正常模式通过 `Drive_GoTo_Angle` 闭环前往场地中心并转到 45°。
-> **调试模式**由 [`Menu.h`](stm32_code/code/Function/Menu.h) 的 `MEMU_FIELD_DEBUG_ENABLE` 控制：置 `1` 时**上电不做中心导航**，`MEMU_Init()` 直接发 `CHANGDI` 切场地模式、摄像头抬到场地 70°，上电即接收摄像头的场地帧并进入 `FIELD_APPROACH`，用黑色中线做两轮差速视觉纠偏前往投放区；达到 `zone_y >= 330` 后停车并进入 `RESCUE_STOPPED`。调好视觉后改成 `0` 恢复正常任务流程。
+> 上电中心动作由 [`main.c`](stm32_code/code/Core/Src/main.c) 的 `MAIN_START_CENTER_ENABLE` 控制；通过 `Drive_GoTo_Angle` 闭环前往场地中心并转到 45°。
+> 到达中心后由 `MEMU_Run()` 执行合爪、搜索、抓取、复检，之后切场地模式并视觉纠偏前往投放区。
 > 普通运动保留 T 型加减速速度控制，串口仍通过 `WULIAO`/`CHANGDI` 及 PE7 的 `RED`/`BLUE` 切换摄像头模式。
 
 ### 6.2 底盘控制：`Drive_Update()`
@@ -492,7 +490,8 @@ flowchart TD
   R -- "否" --> R1["大开爪 25° → 后退 200 → 合爪 → 前撞 250<br/>→ 抬头 → 记黑名单 → 回 SEARCH"]
   R1 --> D
   R -- "是" --> S["橙色成功帧过半 → 伤员<br/>否则普通/核心"]
-  S --> T["发送 CHANGDI，切场地模式，摄像头 70°"]
+  S --> S1["RESCUE_FIELD_TURN_TO_PLACE：<br/>用当前全局位姿与选中投放区坐标算方位角<br/>Go_mm(0,方位角) 原地掉头朝向投放区"]
+  S1 --> T["发送 CHANGDI，切场地模式，摄像头 70°"]
   T --> U["FIELD_APPROACH：不再导航到投放区中点<br/>直接两轮差速视觉纠偏前往投放区"]
   U --> V["优先保持黑色中线中心在画面 320<br/>黑线丢失时回退用选中的 11/12 区中心"]
   V --> W["到位后摆正 -90° → 大开爪 25° → 推进 150mm<br/>→ 后退 150mm → 合爪 50° → 后退 200mm"]
@@ -605,18 +604,20 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-  A["发 CHANGDI，切到左右投放区帧 11/12"] --> B["摄像头 70°，夹爪保持合拢"]
-  B --> C["FIELD_APPROACH：不再做里程计定点导航<br/>直接两轮差速视觉纠偏前往投放区"]
+  A0["复检通过：RESCUE_FIELD_TURN_TO_PLACE<br/>用当前全局位姿与选中投放区坐标 atan2 算方位角"] --> A1["Go_mm(0, 方位角) 原地掉头朝向投放区<br/>橙色→区域2(1750,600)，绿/黑→区域1(1450,600)"]
+  A1 --> A["发 CHANGDI，切到左右投放区帧 11/12"]
+  A --> B["摄像头 70°，夹爪保持合拢"]
+  B --> C["FIELD_APPROACH：不做里程计定点导航<br/>直接两轮差速视觉纠偏前往投放区"]
   C --> D["按类别选投放区：橙(伤员)→t=12<br/>绿/黑→t=11，结果保持 500ms"]
   D --> E["优先用摄像头上报的黑色中线中心 X<br/>与画面中线 320 比较；黑线缺失时回退用投放区中心"]
-  E --> F["死区 12px，增益 0.30 RPM/px，纠偏上限 ±30 RPM"]
+  E --> F["黑线 x 一阶低通 α=0.35<br/>死区 12px，增益 0.10 RPM/px，纠偏上限 ±10 RPM<br/>航向角速度阻尼 D 项目前为 0"]
   F --> G{"选中投放区 Y ≥ 330"}
-  G -- "否" --> H{"超过 6s"}
+  G -- "否" --> H{"超过视觉伺服超时 6s"}
   H -- "是" --> I["停车 + ERROR"]
   H -- "否" --> J["继续前进：Y≥280 时由 40 RPM 降到 20 RPM"]
   J --> C
-  G -- "是" --> K["停车：调试模式到此停住；正常模式摆正 -90°"]
-  K --> L["正常模式：大开爪 25° 等 500ms"]
+  G -- "是" --> K["停车，摆正 -90°"]
+  K --> L["大开爪 25° 等 500ms"]
 
   L --> M["沿对应投放姿态前进 150mm 推进物资"]
   M --> N["START_FLAG = 1，g_delivered_count++，后退 150mm 离开投放点"]
@@ -627,7 +628,7 @@ flowchart TD
   R --> S["清空黑名单/蓝色计数/预检计数，回到 SEARCH"]
 ```
 
-> 复检确认物料后不再用里程计导航到投放区中点，发 `CHANGDI` 后直接由视觉纠偏前往投放区：摄像头场地帧的 `line` 字段复用为黑色中线中心 x（0=未知），优先让黑线中心保持在画面中心 320，黑线缺失时回退用当前投放区中心。调试模式到达后直接停车；正常模式到达后摆正 -90° 再执行推进/后退投放动作组。
+> 复检确认物料后先进入 `RESCUE_FIELD_TURN_TO_PLACE`：用里程计全局位姿 `(x,y,heading)` 和选中的投放区坐标计算方位角 `atan2(y_place-y, x_place-x)`，用 `Go_mm(0, 方位角)` 原地掉头看向投放区。随后发 `CHANGDI` 切场地模式，不再用里程计导航到投放区中点，直接由视觉纠偏前往投放区：优先用黑色中线中心 x 与画面中心 320 的误差做差速纠偏；新 8 字段帧取 `line`/投放区中心，旧版 `(2,x,y,0)` 帧取 t=2 的 x/y（y 参与 280/330 减速/到位判定）；黑线缺失时回退用当前投放区中心。到达后摆正 -90° 再执行推进/后退投放动作组。
 
 ### 6.9 蓝色撞开
 
@@ -746,7 +747,6 @@ sequenceDiagram
 | 对准 | `MEMU_TARGET_ALIGN_INIT_PX_PER_DEG` | 初始 px/deg（10） |
 | 对准 | `MEMU_TARGET_ALIGN_MIN/MAX_DEG` | 单步转角限制 2°~20° |
 
-| 调试 | `MEMU_FIELD_DEBUG_ENABLE` | 1=上电跳过中心导航，直接场地视觉引导到投放区并停车；0=正常流程 |
 | 搜索 | `MEMU_SEARCH_SPIN_RPM` | 原地转圈搜索 -15 RPM（约 44.6°/s） |
 | 搜索 | `MEMU_SEARCH_SPIN_MAX_MS` | 搜索超时 22000ms |
 | 夹取 | `MEMU_CAPTURE_DISTANCE_SAMPLES` | 测距样本数 5 |
@@ -766,9 +766,11 @@ sequenceDiagram
 | 蓝色 | `MEMU_BLUE_KNOCK_MIN_Y` / `MEMU_BLUE_KNOCK_DEFAULT_MM` | y≥240 / 无测距前进 150mm |
 | 投放 | `MEMU_FIELD_PLACE1_X/Y_MM` | 区域1 校准坐标 (1450,600) |
 | 投放 | `MEMU_FIELD_PLACE2_X/Y_MM` | 区域2 校准坐标 (1750,600) |
-| 投放 | `MEMU_FIELD_PLACE_MID_X/Y_MM` | 定点导航中点 (1600,800) |
 | 投放 | `MEMU_FIELD_CRUISE_RPM` | 场地阶段固定直线速度 100 RPM |
 | 投放 | `MEMU_FIELD_APPROACH_RPM` / `MEMU_FIELD_SLOW_RPM` | 视觉伺服巡航 40 RPM / 末段 20 RPM |
+| 投放 | `MEMU_FIELD_STEER_GAIN_RPM_PER_PX` / `MEMU_FIELD_STEER_MAX_RPM` | 视觉纠偏增益 0.10 RPM/px，上限 ±10 RPM（按原 100px 饱和点适配） |
+| 投放 | `MEMU_FIELD_BLACK_X_FILTER_ALPHA` | 黑线 x 一阶低通系数 0.35，越小越平滑但滞后越大 |
+| 投放 | `MEMU_FIELD_YAW_DAMPING_RPM_PER_DPS` | 航向角速度阻尼 D 项，目前 0；后续可按陀螺 yaw rate 调阻尼 |
 | 投放 | `MEMU_FIELD_RED_Y_MIN` | 投放区到位判据 y≥330 |
 | 投放 | `MEMU_FIELD_APPROACH_TIMEOUT_MS` | 视觉伺服超时 6s |
 | 投放 | `MEMU_FIELD_PUSH_FORWARD_MM` | 推进 150mm |
@@ -841,7 +843,7 @@ PWM 脉宽范围 `500~2500us` 对应 `0~180°`。`servo.c` 还提供 `Servo_Task
 - STM32 上电后按 PE7 电平向 USART3 发送一次 `RED`/`BLUE`；当前 MaixCAM2 视觉代码只解析 `WULIAO`/`CHANGDI`，如需视觉端响应 RED/BLUE 需扩展协议解析；
 - `START_IN_ZONE_MODE` 默认 `0`；仅上板调试场地模式时改为 `1`；
 - 当前 `CHANGDI` 模式使用红垫+黑线 LAB 阈值与滤波，不加载 `changdi_yolo11` 场地模型；
-- 场地帧 `t=11/12` 同时输出左右两块；`line` 字段复用为黑色中线中心 x 像素（0=未知），STM32 优先用它做黑线居中的差速视觉纠偏，黑线缺失时回退用选中投放区的 `x/y`；
+- 场地帧支持 `t=11/12` 同时输出左右两块，也兼容旧版 `(2,x,y,0)` 黑线帧；STM32 优先用黑线中心 x 做差速视觉纠偏，旧帧 y 参与减速/到位判定，黑线缺失时回退用选中投放区的 `x/y`；
 - `maixcam2_code/readme.md` 仅记录上传路径，不是功能代码；
 - `maixcam2_code/maixcam2/dist/`、`__pycache__/`、`.vscode/` 为打包/本机缓存，提交前可按需忽略；
 - 修改 CubeMX 生成代码时，只在 `USER CODE BEGIN/END` 区域内添加逻辑，避免重新生成被覆盖；

@@ -1646,6 +1646,18 @@ float Drive_GetDistanceErrorMm(void)
     return g_dbg_distance_mm;
 }
 
+/*
+ * 陀螺仪原始角速度换算到场地坐标系（与航向使用同一符号），
+ * 供视觉纠偏的航向角速度阻尼 D 项使用。IMU 无效时返回 0。
+ */
+float Drive_GetYawRateDps(void)
+{
+    if (g_imu_valid == 0U) {
+        return 0.0f;
+    }
+    return DRIVE_IMU_TO_FIELD_SIGN * CYZ_GetGyroDps();
+}
+
 float Drive_GetHeadingKp(void)
 {
     return g_pid_heading_kp;

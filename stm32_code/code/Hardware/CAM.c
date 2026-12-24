@@ -454,7 +454,8 @@ uint8_t CAM_GetColorTargets(CAM_ColorTarget *targets, uint8_t capacity)
         for (offset = 0U; offset < value_count; offset += 4U) {
             value_t = CAM_Data[offset];
             if ((value_t != (int32_t)CAM_COLOR_ZONE1) &&
-                (value_t != (int32_t)CAM_COLOR_ZONE2)) {
+                (value_t != (int32_t)CAM_COLOR_ZONE2) &&
+                (value_t != (int32_t)CAM_COLOR_BLACK_LEGACY)) {
                 continue;
             }
             if (count >= capacity) break;

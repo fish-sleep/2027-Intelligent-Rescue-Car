@@ -11,10 +11,10 @@
  *   大开：预检/复检失败以及投放释放时的全开姿态（当前 25°）
  * 角度按夹爪实测修改；黑色物料目前沿用抓绿姿态。
  */
-#define MEMU_CLAW_CLOSE_DEG                (50.0f)
-#define MEMU_CLAW_OPEN_GREEN_DEG           (40.0f)
-#define MEMU_CLAW_OPEN_ORANGE_DEG          (35.0f)
-#define MEMU_CLAW_OPEN_BIG_DEG             (25.0f)
+#define MEMU_CLAW_CLOSE_DEG                (70.0f)
+#define MEMU_CLAW_OPEN_GREEN_DEG           (50.0f)
+#define MEMU_CLAW_OPEN_ORANGE_DEG          (45.0f)
+#define MEMU_CLAW_OPEN_BIG_DEG             (35.0f)
 
 #ifdef __cplusplus
 extern "C" {

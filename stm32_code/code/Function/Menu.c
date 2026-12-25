@@ -22,7 +22,8 @@ typedef enum {
     RESCUE_PRECHECK_LOWER,        /* 合爪前预检：前进到位后先低头识别目标，爪还开着。 */
     RESCUE_WAIT_PRECHECK,         /* 合爪前预检：等若干帧确认夹爪区域里只有目标这一块。 */
     RESCUE_WAIT_CLAW_CLOSE,       /* 合爪与镜头检视并行，等两路舵机到位。 */
-    RESCUE_WAIT_INSPECTION_DELAY, /* 合爪后再延时，丢弃旧帧，只用最新画面复检。 */
+    RESCUE_WAIT_INSPECTION_BACKOFF, /* 合爪后先后退100mm，再进入复检。 */
+    RESCUE_WAIT_INSPECTION_DELAY, /* 后退到位后再延时，丢弃旧帧，只用最新画面复检。 */
     RESCUE_WAIT_CAMERA_INSPECTION,
     RESCUE_WAIT_CONFIRM_CLAW_OPEN,
     RESCUE_FIELD_TURN_TO_PLACE,    /* 复检后按全局位姿算方位角，原地掉头朝向投放区。 */
@@ -181,20 +182,21 @@ typedef enum {
 #define MEMU_BLUE_KNOCK_MAX_FORWARD_MM     (400.0f)
 #define MEMU_SERVO_SETTLE_MS               (500U)
 #define MEMU_ADJUST_SETTLE_MS              (100U)
-/* 合爪完成后额外等待一段时间再开始复检，只使用之后到达的新帧，避免旧画面误判。 */
+/* 合爪完成后先后退一段，再延时开始复检，只使用之后到达的新帧，避免旧画面误判。 */
+#define MEMU_INSPECTION_BACKOFF_MM         (100.0f)
 #define MEMU_INSPECTION_DELAY_MS           (200U)
 #define MEMU_INSPECTION_MAX_FRAMES         (10U)
 #define MEMU_INSPECTION_REQUIRED_FRAMES    (5U)
 /* 摄像头俯仰角度宏已统一挪到 main.h 的"舵机角度调试区"（MAIN_CAMERA_Y_*）。 */
 #define MEMU_CONFIRM_CLAW_OPEN_HOLD_MS     (200U)
-#define MEMU_REJECT_BACKWARD_MM             (200.0f)
+#define MEMU_REJECT_BACKWARD_MM             (100.0f)
 /*
  * 预检/复检失败的动作组：大开爪 → 后退 200mm → **合爪后再往前撞一段** →
  * 夹爪回合爪姿态、镜头回搜索角 → 重新搜索。
  * 往前撞这一段用合拢的夹爪把卡在爪口/爪下的物料顶出去，
  * 避免下一次又抓到同一块。
  */
-#define MEMU_REJECT_KNOCK_MM                (250.0f)
+#define MEMU_REJECT_KNOCK_MM                (150.0f)
 #define MEMU_SECONDARY_RESTART_HEADING_DEG  (90.0f)
 #define MEMU_FINAL_HEADING_DEG             (-90.0f)
 /*
@@ -2206,13 +2208,23 @@ void MEMU_Run(void)
             break;
 
         case RESCUE_WAIT_CLAW_CLOSE:
-            /* 合爪到位（镜头在预检时已低头），等舵机稳定。 */
+            /* 合爪到位（镜头在预检时已低头），等舵机稳定后先夹紧后退100mm。 */
             if ((uint32_t)(now - g_rescue_servo_start_tick) >=
                 MEMU_SERVO_SETTLE_MS) {
-                /*
-                 * 合爪稳定后再延时一段时间才开始接受复检帧；
-                 * 这一段用来把合爪过程中/之前的旧画面全部排掉。
-                 */
+                if (MEMU_MoveBackward(MEMU_INSPECTION_BACKOFF_MM) == HAL_OK) {
+                    g_rescue_state = RESCUE_WAIT_INSPECTION_BACKOFF;
+                } else {
+                    MEMU_RescueFail();
+                }
+            }
+            break;
+
+        case RESCUE_WAIT_INSPECTION_BACKOFF:
+            /* 夹紧物料后退到位后再排空旧帧，开始复检。 */
+            if (Drive_GetState() == DRIVE_STATE_ERROR) {
+                MEMU_RescueFail();
+            } else if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
+                Drive_Stop();
                 g_rescue_servo_start_tick = now;
                 g_rescue_state = RESCUE_WAIT_INSPECTION_DELAY;
             }

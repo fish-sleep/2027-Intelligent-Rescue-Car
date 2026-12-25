@@ -15,11 +15,11 @@
 
 整体流程：
 
-1. 上电完成外设初始化，读取 PE7 电平并向摄像头发送一次 `RED`/`BLUE`；`MEMU_Init()` 发送 `WULIAO` 准备目标识别；
-2. 小车前往场地中心 `(1500,1500)`，到达后夹爪合拢 50° 并等待 500ms，开始搜索；
+1. 上电完成外设初始化并停车校准陀螺仪；根据 PA4 电平选择场地颜色（低=红 `RED`，高=蓝 `BLUE`），等待 PC0 按键期间保持摄像头为 `CHANGDI` 场地模式并持续输出场地数据；按下 PC0 后才发送 `WULIAO` 进入任务；
+2. 按下 PC0 后小车前往场地中心 `(1500,1500)`，到达后夹爪合拢 50° 并等待 500ms，开始搜索；
 3. 按轮次搜索并选取物料：**第 1 轮只抓一个绿色，第 2 轮只抓橙色，第 3 轮起允许绿色/橙色/黑色，且橙色优先**；但**单次从物料到投放区的搬运最多只能抓一个橙色**（复检窗口内若出现多个橙色判失败）；蓝色不作为抓取目标，贴近物料时先撞开；
 4. 停车测距采样，距离 >300mm 时先预前进；随后按目标类型选择开爪姿态（绿色/黑色用抓绿姿态，橙色用抓橙姿态），按测距前进，低头预检，确认只有目标一块后合爪；
-5. 合爪后复检，判定“普通/核心/伤员”类别；预检或复检失败执行“大开爪 → 后退 200mm → 合爪 → 前进 250mm 撞一下”；
+5. 合爪后先后退 100mm，再复检判定“普通/核心/伤员”类别；预检或复检失败执行“大开爪 → 后退 100mm → 合爪 → 前进 150mm 撞一下”；
 6. 复检确认物料后先按里程计全局位姿和选中的投放区坐标算出方位角，**原地掉头看向投放区**，再发送 `CHANGDI` 切换场地识别，直接用黑色中线做两轮差速视觉纠偏前往投放区（黑线暂时丢失时回退用投放区中心）；
 7. 到位后摆正 -90° → 大开爪 → 推进 150mm → 后退 150mm → 合爪 → 后退 200mm，校准里程计并切回 `WULIAO`、转向 90° 进入下一轮；
 8. 本轮撞散（SMASH）逻辑已取消，搜索阶段不再做“成簇低头撞散”动作。
@@ -46,7 +46,7 @@ flowchart LR
     MOTOR["UART4/UART5 Emm_V5"]
     SERVO["TIM1/TIM3 舵机"]
     IMU["USART2 IMU"]
-    MODE["PE7 Mode 输入"]
+    MODE["PA4 Mode 输入 / PC0 启动按键"]
   end
 
   ENC -- "USART3 115200 目标/场地帧" --> VISION
@@ -64,13 +64,14 @@ flowchart LR
 | --- | --- | --- | --- | --- |
 | USART1 | PA9 / PA10 | 115200 | PC / VOFA+ | 上传航向误差、距离误差、航向、左右轮 RPM；接收 PID 参数 |
 | USART2 | PA2 / PA3 | 115200 | CY-Z（QMM01）IMU | 航向角遥测 |
-| USART3 | PB10 / PB11 | 115200 | MaixCAM2 UART4 | DMA + 空闲中断接收视觉帧；发送 `WULIAO` / `CHANGDI`，上电时按 PE7 发送一次 `RED` / `BLUE` |
+| USART3 | PB10 / PB11 | 115200 | MaixCAM2 UART4 | DMA + 空闲中断接收视觉帧；发送 `WULIAO` / `CHANGDI`，等待启动时按 PA4 持续更新 `RED` / `BLUE` |
 | UART4 | PA0 / PA1 | 115200 | 左轮 Emm_V5 | 速度指令、位置查询与反馈 |
 | UART5 | PC12 / PD2 | 115200 | 右轮 Emm_V5 | 速度指令、位置查询与反馈 |
 | TIM3_CH1 | PA6 | 50Hz PWM | 1 号舵机 | 摄像头俯仰（搜索 70° / 复检 45° / 场地 70°） |
 | TIM1_CH3 | PE13 | 50Hz PWM | 2 号舵机 | 夹爪（单舵机经连杆同步两片爪） |
 | TIM1_CH4 | PE14 | 50Hz PWM | 预留 | CubeMX 已配置 PWM，`servo.c` 当前未启用 |
-| — | PE7 | — | 模式选择输入 | `Mode_Pin`：低电平 → 发送 `RED`，高电平 → 发送 `BLUE` |
+| — | PA4 | — | 场地颜色输入 | `Mode_Pin`：低电平 → `RED` 红场地，高电平 → `BLUE` 蓝场地 |
+| — | PC0 | — | 启动按键输入 | `KEY_Pin`：上拉输入，按下为低电平，开始前往场地中心并执行任务 |
 
 > MaixCAM2 侧：UART4 TX = `A21`，RX = `A22`，需要与 STM32 的 USART3 **交叉接线**：
 > `A21 → PB11(USART3_RX)`，`A22 ← PB10(USART3_TX)`，共地。
@@ -103,10 +104,10 @@ flowchart LR
 │     └─ dist/                      # 打包后的应用压缩包
 └─ stm32_code/
    └─ code/
-      ├─ stm_control.ioc            # STM32CubeMX 工程（含 PE7 Mode 输入）
+      ├─ stm_control.ioc            # STM32CubeMX 工程（含 PA4 Mode 输入、PC0 KEY 输入）
       ├─ Core/
       │  ├─ Inc/main.h              # 引脚宏、摄像头俯仰角度宏 MAIN_CAMERA_Y_*
-      │  └─ Src/main.c              # 初始化、PE7 模式发送、主循环
+      │  └─ Src/main.c              # 初始化、PA4 场地切换/PC0 启动等待、主循环
       ├─ Function/
       │  ├─ Car_drive.c/.h          # 底盘导航、里程计、PID、电机协议
       │  └─ Menu.c/.h               # 救援任务状态机（MEMU）与夹爪姿态宏 MEMU_CLAW_*
@@ -158,12 +159,10 @@ flowchart LR
 | --- | --- | --- |
 | `WULIAO` | `MEMU_Init()` 及每轮撤离后 | 进入模式 1：目标检测（YOLO11 四分类） |
 | `CHANGDI` | 复检通过后 | 进入模式 2：红垫+黑线左右分区识别（不用模型） |
-| `RED` | 上电 `CAM_Init()` 后，PE7 低电平 | 通知摄像头本次选择 RED 场地（发送一次） |
-| `BLUE` | 上电 `CAM_Init()` 后，PE7 高电平 | 通知摄像头本次选择 BLUE 场地（发送一次） |
+| `RED` | PC0 启动等待期间，PA4 低电平或电平变化时 | 通知摄像头选择 RED 红色场地 |
+| `BLUE` | PC0 启动等待期间，PA4 高电平或电平变化时 | 通知摄像头选择 BLUE 蓝色场地 |
 
-命令为原始 ASCII，**不带换行**；MaixCAM2 侧解析器可处理拆包/粘连，并忽略大小写。
-
-> 注意：当前仓库内 MaixCAM2 程序的 `CommandParser` 只解析 `WULIAO` / `CHANGDI`，`RED` / `BLUE` 只是 STM32 侧按套杆方案发送；若需要视觉端按 RED/BLUE 切换识别场地，需要在视觉端协议解析中补充。
+命令为原始 ASCII，**不带换行**；MaixCAM2 侧解析器可处理拆包/粘连，并忽略大小写，当前已支持 `WULIAO` / `CHANGDI` / `RED` / `BLUE`。
 
 ### 4.4 STM32 → 电机：Emm_V5 协议
 
@@ -336,20 +335,21 @@ flowchart TD
   A["HAL_Init + SystemClock 168MHz"] --> B["GPIO / DMA / UART4 / UART5 / USART1 / USART2 / USART3 / TIM1 / TIM3"]
   B --> C["启动 USART1 单字节中断接收（VOFA+）"]
   C --> D["CAM_Init：USART3 DMA + 空闲中断"]
-  D --> E["读 PE7(Mode_Pin)：低电平发 RED，高电平发 BLUE"]
-  E --> F["Servo_Init：摄像头 70°，夹爪合拢 50°"]
-  F --> G["CYZ_Init + CYZ_ZeroAngle：IMU 初始化与归零"]
-  G --> H["Drive_Init：电机使能 + 首次位置查询"]
-  H --> I["Drive_SetPose(0,0,90°)，START_FLAG = 0"]
+  D --> E["Servo_Init：摄像头 70°，夹爪合拢 50°"]
+  E --> F["CYZ_Init + CYZ_ZeroAngle：陀螺仪初始化与归零"]
+  F --> G["Drive_Init：电机使能；Drive_SetPose(0,0,90°)；Drive_Stop 停车"]
+  G --> H["等待 PC0：PA4 低=RED / 高=BLUE<br/>保持摄像头 CHANGDI 场地模式并持续输出场地帧<br/>每 500ms 重发场地/颜色命令直到摄像头响应"]
+  H --> I["按下 PC0"]
   I --> J["MEMU_Init：发送 WULIAO，状态置 WAIT_START_CENTER"]
   J --> K["Drive_GoTo_Angle(1500,1500, r0=45°, 前进, r1=45°)"]
   K --> L["循环 Drive_Update + 1ms 直到 ARRIVED"]
   L --> M["进入主循环：Drive_Update + MEMU_Run"]
 ```
 
-> 上电中心动作由 [`main.c`](stm32_code/code/Core/Src/main.c) 的 `MAIN_START_CENTER_ENABLE` 控制；通过 `Drive_GoTo_Angle` 闭环前往场地中心并转到 45°。
+> 上电中心动作由 [`main.c`](stm32_code/code/Core/Src/main.c) 的 `MAIN_START_CENTER_ENABLE` 控制；按下 PC0 后才通过 `Drive_GoTo_Angle` 闭环前往场地中心并转到 45°。
+> **启动前等待阶段**：PA4 低电平选择红色场地（`RED`），高电平选择蓝色场地（`BLUE`）；等待期间不运动，保持 `CHANGDI` 场地模式让摄像头持续输出场地数据，若摄像头尚未切到场地模式则每 500ms 重发 `CHANGDI` 和颜色命令；PC0 按下（低电平）后才进入任务。
 > 到达中心后由 `MEMU_Run()` 执行合爪、搜索、抓取、复检，之后切场地模式并视觉纠偏前往投放区。
-> 普通运动保留 T 型加减速速度控制，串口仍通过 `WULIAO`/`CHANGDI` 及 PE7 的 `RED`/`BLUE` 切换摄像头模式。
+> 普通运动保留 T 型加减速速度控制，串口通过 `WULIAO`/`CHANGDI` 及 PA4 的 `RED`/`BLUE` 切换摄像头模式。
 
 ### 6.2 底盘控制：`Drive_Update()`
 
@@ -483,11 +483,11 @@ flowchart TD
   N1 --> D
   N -- "否" --> O["按目标类型开爪（绿/黑用抓绿，橙用抓橙）<br/>→ 按测距前进 → 低头 45° 预检"]
   O --> P{"预检连续 5 好帧（最多 10 帧/2 坏帧）"}
-  P -- "失败" --> P1["大开爪 25° → 后退 200 → 合爪 → 前撞 250<br/>→ 抬头 → 再后退 120 → 回 TRACKING"]
+  P -- "失败" --> P1["大开爪 25° → 后退 100 → 合爪 → 前撞 150<br/>→ 抬头 → 再后退 120 → 回 TRACKING"]
   P1 --> D
-  P -- "通过" --> Q["合爪 50°，延时 200ms 排空旧帧<br/>→ 复检（10 帧内连续 5 帧成功）"]
+  P -- "通过" --> Q["合爪 50° → 后退 100mm<br/>→ 延时 200ms 排空旧帧<br/>→ 复检（10 帧内连续 5 帧成功）"]
   Q --> R{"复检通过?"}
-  R -- "否" --> R1["大开爪 25° → 后退 200 → 合爪 → 前撞 250<br/>→ 抬头 → 记黑名单 → 回 SEARCH"]
+  R -- "否" --> R1["大开爪 25° → 后退 100 → 合爪 → 前撞 150<br/>→ 抬头 → 记黑名单 → 回 SEARCH"]
   R1 --> D
   R -- "是" --> S["橙色成功帧过半 → 伤员<br/>否则普通/核心"]
   S --> S1["RESCUE_FIELD_TURN_TO_PLACE：<br/>用当前全局位姿与选中投放区坐标算方位角<br/>Go_mm(0,方位角) 原地掉头朝向投放区"]
@@ -502,7 +502,7 @@ flowchart TD
 ```
 
 > `START_FLAG` 在投放阶段“推进 150mm”到达后置 1；`g_delivered_count` 同步加 1，用来区分第 1 轮 / 第 2 轮 / 第 3 轮起。
-> 预检/复检失败动作组：**大开爪（25°）停 200ms → 后退 200mm → 合爪（50°）停 200ms → 前进 250mm 撞一下** → 夹爪回 50°、摄像头回 70°；预检失败会再后退 120mm 回 `TRACKING`，复检失败记黑名单后回 `SEARCH`。
+> 预检/复检失败动作组：**大开爪（25°）停 200ms → 后退 100mm → 合爪（50°）停 200ms → 前进 150mm 撞一下** → 夹爪回 50°、摄像头回 70°；预检失败会再后退 120mm 回 `TRACKING`，复检失败记黑名单后回 `SEARCH`。
 
 ### 6.5 物料选取规则
 
@@ -557,7 +557,7 @@ flowchart TD
   H --> I["按平均距离前进"]
   I --> J["摄像头降到 45°，松开画面锁定"]
   J --> K{"合爪前预检：连续 5 帧只有目标一块"}
-  K -- "否（2 坏帧/10 帧超时）" --> K1["大开爪 25° → 后退 200 → 合爪 → 前撞 250 → 抬头 → 再后退 120，回 TRACKING"]
+  K -- "否（2 坏帧/10 帧超时）" --> K1["大开爪 25° → 后退 100 → 合爪 → 前撞 150 → 抬头 → 再后退 120，回 TRACKING"]
   K -- "是" --> L["合爪到 50°，等 500ms 后再延时 200ms 排空旧帧"]
   L --> M["进入复检，只统计之后到达的新帧"]
 ```
@@ -568,7 +568,7 @@ flowchart TD
 - `MEMU_CAPTURE_DISTANCE_OFFSET_MM = 0`，可按夹爪实际厚度补偿；
 - 近距离孤立度：用测距和图像 x 把目标换算到相机横向平面（焦距 708.5px），与其它目标距离小于 `MEMU_CLAW_MOUTH_WIDTH_MM/2 + MEMU_ISOLATE_MARGIN_MM = 80mm` 判为“不孤立”，最多退回重试 2 次后硬抓；
 - 抓取前进期间 `g_capture_frame_lock = 1` 冻结画面解析，避免识别到其他物资；
-- 预检失败时不进入抓取：执行“大开爪 → 后退 200 → 合爪 → 前撞 250 → 抬头 → 后退 120”，再经 `WAIT_TARGET_ADJUST` 回 `TRACKING` 重新对准；
+- 预检失败时不进入抓取：执行“大开爪 → 后退 100 → 合爪 → 前撞 150 → 抬头 → 后退 120”，再经 `WAIT_TARGET_ADJUST` 回 `TRACKING` 重新对准；
 - 远距离预前进每次抓取只做一次，在复检失败撞出/撤离/蓝色撞开阶段重新允许；
 - 预检计数：`MEMU_PRECHECK_REQUIRED_FRAMES = 5`（必须连续 5 帧通过，坏帧会清零连续计数）、最多 `MEMU_PRECHECK_MAX_FRAMES = 10` 帧、坏帧上限 `MEMU_PRECHECK_BAD_LIMIT = 2`。
 
@@ -576,7 +576,7 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-  A["合爪 50° 停稳，再延时 200ms 排空旧帧，只取之后新帧"] --> B["累计新帧，最多 10 帧"]
+  A["合爪 50° 停稳 → 先后退 100mm<br/>到位后再延时 200ms 排空旧帧，只取之后新帧"] --> B["累计新帧，最多 10 帧"]
   B --> C{"本帧通过"}
   C -- "第 1 轮" --> D["复检窗口内恰好 1 个目标且为绿色"]
   C -- "第 2 轮" --> E["复检窗口内纯橙，且整帧无蓝色"]
@@ -593,12 +593,12 @@ flowchart TD
   J -- "否" --> M{"已处理 10 帧"}
   M -- "否" --> B
   M -- "是" --> N["目标记入失败黑名单；大开爪 25°，等 200ms"]
-  N --> O["后退 200mm → 合爪 50° 等 200ms → 前进 250mm 撞一下"]
+  N --> O["后退 100mm → 合爪 50° 等 200ms → 前进 150mm 撞一下"]
   O --> P["夹爪回 50°、摄像头回 70°，等 200ms"]
   P --> Q["丢弃旧帧，回到 SEARCH"]
 ```
 
-复检窗口：`X 125~470`、`Y 130~400`。复检失败时先用大开爪释放，再用合拢的夹爪（前进 250mm）把卡住的物料顶出去，避免下次重复抓到同一块。
+复检窗口：`X 125~470`、`Y 130~400`。复检失败时先用大开爪释放，再用合拢的夹爪（前进 150mm）把卡住的物料顶出去，避免下次重复抓到同一块。
 
 ### 6.8 投放区导航与投放
 
@@ -652,7 +652,7 @@ sequenceDiagram
   participant MOTOR as Emm_V5 电机
   participant IMU as CY-Z IMU
 
-  STM32->>CAM: PE7 低/高 → RED / BLUE（上电一次）
+  STM32->>CAM: PA4 低/高 → RED / BLUE（等待 PC0 期间持续切换/重发）
   STM32->>CAM: WULIAO
   CAM-->>STM32: 目标帧 (n,t,x,y,d,...) 每帧
   STM32->>MOTOR: 0xF6 速度指令 每 20ms
@@ -693,7 +693,7 @@ sequenceDiagram
 1. 使用 Keil MDK 打开 [`stm_control.uvprojx`](stm32_code/code/MDK-ARM/stm_control.uvprojx)；
 2. 确认器件为 `STM32F407VGTx`，编译；
 3. 使用 ST-LINK / DAP 烧录；
-4. 若修改外设配置，用 STM32CubeMX 打开 [`stm_control.ioc`](stm32_code/code/stm_control.ioc) 重新生成代码（注意保留 `USER CODE` 区域；PE7 已在 ioc 中配置为 `Mode` 输入）。
+4. 若修改外设配置，用 STM32CubeMX 打开 [`stm_control.ioc`](stm32_code/code/stm_control.ioc) 重新生成代码（注意保留 `USER CODE` 区域；PA4 已在 ioc 中配置为 `Mode` 输入，PC0 为 `KEY` 上拉输入）。
 
 编译依赖：
 
@@ -759,8 +759,9 @@ sequenceDiagram
 | 预检 | `MEMU_PRECHECK_BACKOFF_MM` | 预检失败后再后退 120mm |
 | 复检 | `MEMU_INSPECTION_MAX_FRAMES` | 最多复检 10 帧 |
 | 复检 | `MEMU_INSPECTION_REQUIRED_FRAMES` | 需要连续 5 帧通过 |
-| 复检 | `MEMU_INSPECTION_DELAY_MS` | 合爪后再延时 200ms 排空旧帧，只取之后新帧 |
-| 恢复 | `MEMU_REJECT_BACKWARD_MM` / `MEMU_REJECT_KNOCK_MM` | 后退 200mm / 前撞 250mm |
+| 复检 | `MEMU_INSPECTION_BACKOFF_MM` | 合爪后先夹紧后退 100mm，再进入复检 |
+| 复检 | `MEMU_INSPECTION_DELAY_MS` | 后退到位后再延时 200ms 排空旧帧，只取之后新帧 |
+| 恢复 | `MEMU_REJECT_BACKWARD_MM` / `MEMU_REJECT_KNOCK_MM` | 后退 100mm / 前撞 150mm |
 | 蓝色 | `MEMU_BLUE_NEAR_PX` / `MEMU_BLUE_KNOCK_MAX` | 贴近 60px / 每轮最多 3 次 |
 | 蓝色 | `MEMU_BLUE_KNOCK_MIN_FORWARD_MM` / `MAX_FORWARD_MM` | 前撞距离 80~400mm |
 | 蓝色 | `MEMU_BLUE_KNOCK_MIN_Y` / `MEMU_BLUE_KNOCK_DEFAULT_MM` | y≥240 / 无测距前进 150mm |
@@ -807,7 +808,8 @@ PWM 脉宽范围 `500~2500us` 对应 `0~180°`。`servo.c` 还提供 `Servo_Task
 | 视觉端没有帧发出 | 检查 `UART_DEVICE`、A21/A22 引脚复用、TX/RX 是否交叉、共地、波特率 |
 | STM32 收不到视觉帧 | 检查 USART3 PB10/PB11、DMA 配置、`CAM_RxErrorCount` / `CAM_InvalidFrameCount` |
 | 模式不切换 | 确认 STM32 发送了 `WULIAO` / `CHANGDI`；视觉端命令解析器会忽略大小写 |
-| PE7 模式无效果 | 确认 PE7 电平与接线；确认 STM32 在 `CAM_Init()` 后发送了 `RED`/`BLUE`；当前 MaixCAM2 程序只解析 `WULIAO`/`CHANGDI`，未实现 RED/BLUE 处理 |
+| 场地颜色切换无效果 | 确认 PA4 电平与接线；确认等待 PC0 期间摄像头已收到 `RED`/`BLUE`；若摄像头启动慢会自动重发 |
+| 上电后小车不动 | 这是正常现象，需要先根据 PA4 选择场地并按下 PC0 才开始前往场地中心 |
 | 目标类型对不上 | 检查模型标签顺序必须为 `ordinary_supply, core_supply, casualty, hazard`；`CLASS_TYPES=(1,3,2,4)` |
 | 测距明显偏大/偏小 | 重新标定 `distance_calibration.json` 的 `a/b`，或修改 `MEMU_CAPTURE_DISTANCE_OFFSET_MM` |
 | 电机只响不转 | 检查电机地址、是否使能、`0x6B` 帧尾、供电与共地 |
@@ -836,11 +838,11 @@ PWM 脉宽范围 `500~2500us` 对应 `0~180°`。`servo.c` 还提供 `Servo_Task
 
 ## 11. 已知注意事项
 
-- 预检/复检失败执行“大开爪 → 后退 200mm → 合爪 → 前进 250mm 撞一下”；预检失败会额外后退 120mm 回 `TRACKING`，复检失败记黑名单后回 `SEARCH`；
+- 预检/复检失败执行“大开爪 → 后退 100mm → 合爪 → 前进 150mm 撞一下”；预检失败会额外后退 120mm 回 `TRACKING`，复检失败记黑名单后回 `SEARCH`；
 - 成簇撞散（SMASH）已取消：没有 `RESCUE_SMASH_*` 状态，也不再使用 `MEMU_SMASH_*` 宏；
 - 蓝色始终不作为抓取目标；蓝色撞开只与“本轮允许的物料类型”配对；
 - 第 1 轮只抓一个绿色，第 2 轮只抓橙色，第 3 轮起允许绿色/橙色/黑色且橙色优先；单次从物料到投放区的搬运最多携带一个橙色（复检窗口出现多个橙色判失败），后续趟仍可继续按橙色优先选择；
-- STM32 上电后按 PE7 电平向 USART3 发送一次 `RED`/`BLUE`；当前 MaixCAM2 视觉代码只解析 `WULIAO`/`CHANGDI`，如需视觉端响应 RED/BLUE 需扩展协议解析；
+- STM32 上电停车并等待 PC0 启动：PA4 低电平选择红色场地（`RED`）、高电平选择蓝色场地（`BLUE`），等待期间保持 `CHANGDI` 场地模式并让摄像头持续输出场地数据，按下 PC0 后才发送 `WULIAO` 并前往场地中心；当前 MaixCAM2 已支持解析 `WULIAO` / `CHANGDI` / `RED` / `BLUE`；
 - `START_IN_ZONE_MODE` 默认 `0`；仅上板调试场地模式时改为 `1`；
 - 当前 `CHANGDI` 模式使用红垫+黑线 LAB 阈值与滤波，不加载 `changdi_yolo11` 场地模型；
 - 场地帧支持 `t=11/12` 同时输出左右两块，也兼容旧版 `(2,x,y,0)` 黑线帧；STM32 优先用黑线中心 x 做差速视觉纠偏，旧帧 y 参与减速/到位判定，黑线缺失时回退用选中投放区的 `x/y`；

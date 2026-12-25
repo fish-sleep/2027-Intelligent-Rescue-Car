@@ -57,6 +57,8 @@ void Error_Handler(void);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
+#define KEY_Pin GPIO_PIN_0
+#define KEY_GPIO_Port GPIOC
 #define Left_TX_Pin GPIO_PIN_0
 #define Left_TX_GPIO_Port GPIOA
 #define Left_RX_Pin GPIO_PIN_1
@@ -65,10 +67,12 @@ void Error_Handler(void);
 #define IMU_TX_GPIO_Port GPIOA
 #define IMU_RX_Pin GPIO_PIN_3
 #define IMU_RX_GPIO_Port GPIOA
+#define Mode_Pin GPIO_PIN_4
+#define Mode_GPIO_Port GPIOA
 #define Pitch_Pin GPIO_PIN_6
 #define Pitch_GPIO_Port GPIOA
-#define Mode_Pin GPIO_PIN_7
-#define Mode_GPIO_Port GPIOE
+#define ModeE7_Pin GPIO_PIN_7
+#define ModeE7_GPIO_Port GPIOE
 #define Yaw_Pin GPIO_PIN_13
 #define Yaw_GPIO_Port GPIOE
 #define CAM_TX_Pin GPIO_PIN_10

@@ -276,6 +276,13 @@ def _field_thresholds(field_color):
     return config.RED_LAB, config.RED_PIXELS_MIN, config.ZONE_MAT_RED_LAB
 
 
+def _field_black_lab(field_color):
+    """按场地颜色选择黑线阈值;蓝场单独用 a 更紧的阈值排除暗紫边。"""
+    if str(field_color).lower() == "blue":
+        return config.BLACK_LAB_BLUE
+    return config.BLACK_LAB
+
+
 def _field_mat_rects(frame, width, height, field_color="blue"):
     """用严格场地色阈值找场地外接框，作为场地排除的补充判据。
 
@@ -843,31 +850,61 @@ def detect_targets(detector, frame, distance_estimator, target_lock=None,
     return encode_frame(detections, width, height)
 
 
-def detect_zone(frame, width, height, black_filter, field_color="blue"):
-    """场地模式:只识别黑色分界线中心,发送黑色中心坐标。
+def detect_zone(frame, width, height, tracker, field_color="blue"):
+    """场地模式:黑色中心优先,带速度预测和全图候选软 ROI 筛选。
 
-    使用与 black_center 相同的黑线中心逻辑:黑线左右两侧都要有当前场地色,
-    黑线与紫色边框粘连时按行拆出中间黑条。输出 (2,x,y,0),没有黑线输出 (0)。
+    黑色候选全部来自全图检测;预测位置只用于给候选排序/软筛选,
+    预测附近没有候选时会回到全图候选,不会因为硬 ROI 丢失目标。
+    黑线未检出但场地已识别时,用左右场地色块整体中心兜底。
+    仍输出 (2,x,y,0),连场地都没有才输出 (0)。
     """
     now = time.monotonic()
     field_lab, field_pixels_min, _ = _field_thresholds(field_color)
 
-    # ---- 黑色分界线(内部自带 左右场色约束 + 空间滤波 + 时间滤波) ----
-    black_tracked = black.detect_black(
-        frame, width, height, black_filter, now,
-        field_lab=field_lab, field_pixels_min=field_pixels_min,
-    )
+    # ---- 全图黑色候选 + 预测位置附近的软 ROI 筛选 ----
+    candidates = black.detect_black_candidates(
+        frame, width, height, field_lab=field_lab,
+        field_pixels_min=field_pixels_min,
+        black_lab=_field_black_lab(field_color))
+    predicted = tracker.predict(now)
+    movement_px = tracker.motion_px(now)
+    chosen = black.choose_black_candidate(candidates, predicted, movement_px)
+    black_tracked = tracker.update(chosen, now) if chosen is not None else None
+
+    fallback = False
     if black_tracked is None:
-        return encode_zone_frame(None, width, height)
+        # 黑线阈值没命中,但场地已经识别到时,用左右场地色块整体中心兜底
+        fallback_box = black.field_center_box(
+            frame, width, height, field_lab, field_pixels_min)
+        if fallback_box is None:
+            return encode_zone_frame(None, width, height)
+        black_tracked = (
+            fallback_box.x(), fallback_box.y(),
+            fallback_box.w(), fallback_box.h(),
+        )
+        fallback = True
 
     bx, by, bw, bh = black_tracked
     center_x = int(round(bx + bw / 2.0))
     center_y = int(round(by + bh / 2.0))
-    frame.draw_string(
-        bx, max(0, by - 18),
-        "BLACK CENTER ({},{})".format(center_x, center_y),
-        color=image.Color.from_rgb(0, 255, 0),
-    )
+    if fallback:
+        frame.draw_string(
+            bx, max(0, by - 18),
+            "BLACK CENTER FALLBACK ({},{})".format(center_x, center_y),
+            color=image.Color.from_rgb(255, 180, 0),
+        )
+    else:
+        frame.draw_rect(
+            bx, by, bw, bh,
+            color=image.Color.from_rgb(0, 255, 0), thickness=3)
+        frame.draw_rect(
+            center_x - 5, center_y - 5, 10, 10,
+            color=image.Color.from_rgb(255, 255, 0), thickness=2)
+        frame.draw_string(
+            bx, max(0, by - 18),
+            "BLACK CENTER ({},{})".format(center_x, center_y),
+            color=image.Color.from_rgb(0, 255, 0),
+        )
     return encode_zone_frame(
         {"class_id": 1, "x": bx, "y": by, "w": bw, "h": bh, "line": 0},
         width,
@@ -906,7 +943,7 @@ def main():
         config.UART_BAUD, config.UART_TX_PIN, config.UART_RX_PIN
     ))
     last_log_time = 0.0  # 用于限制打印频率:每秒最多输出一条帧数据
-    black_filter = black.BlackFilter()  # 模式 2 黑色分界线的时间滤波器
+    tracker = black.AlphaBetaTracker()  # 模式 2 黑色中心 alpha-beta 跟踪器
     target_lock_filter = TargetLockFilter()  # 模式 1 摄像头端目标锁
     field_memory_filter = FieldMemoryFilter()  # 模式 1 强证据短记忆
     second_round = False  # 第一轮绿色；经过一次场地后进入第二轮
@@ -919,7 +956,7 @@ def main():
         for command in command_parser.feed(serial.read()):
             if command == "WULIAO":
                 mode = MODE_TARGET
-                black_filter.reset()
+                tracker.reset()
                 if field_mode_seen:
                     second_round = True
                 target_lock_filter.enabled = bool(
@@ -931,16 +968,16 @@ def main():
             elif command == "CHANGDI":
                 # 模式 2 走颜色阈值,不需要加载任何模型
                 mode = MODE_ZONE
-                black_filter.reset()
+                tracker.reset()
                 field_mode_seen = True
                 target_lock_filter.reset()
                 field_memory_filter.reset()
-                print("MODE 2 SIDE FIELD (L=11 R=12)")
+                print("MODE 2 BLACK CENTER")
             elif command in ("RED", "BLUE"):
                 new_color = command.lower()
                 if new_color != field_color:
                     field_color = new_color
-                    black_filter.reset()
+                    tracker.reset()
                     field_memory_filter.reset()
                 print("FIELD COLOR {}".format(field_color.upper()))
 
@@ -956,7 +993,7 @@ def main():
                 frame,
                 target_detector.input_width(),
                 target_detector.input_height(),
-                black_filter,
+                tracker,
                 field_color=field_color,
             )
         draw_mode_indicator(frame, mode, field_color)  # 左上角叠加模式编号和场地颜色

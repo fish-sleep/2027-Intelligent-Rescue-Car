@@ -5,11 +5,12 @@
     白框   = 黑色原始候选
     绿粗框 = 经过空间 + 时间滤波后,最终认下的黑块
 
-检测流程和主程序模式 2 完全一致:
+检测流程和主程序模式 2 的候选检测一致:
     find_blobs(BLACK_LAB)
     -> 空间滤波:面积、最小尺寸、填充率、超大框
     -> 若画面里有红块,只保留红块附近(外扩 15%)的黑块
-    -> 时间滤波:连续 N 帧确认、丢失保持、位置平滑、跳变重置
+    -> 独立脚本时间滤波:连续 N 帧确认、丢失保持、位置平滑、跳变重置
+    主程序模式 2 改用全图候选 + alpha-beta 跟踪。
 
 不需要模型、不碰串口、不控制补光灯,可以单独运行。
 """
@@ -42,6 +43,8 @@ BLACK_NEAR_RED_MARGIN = _cfg("BLACK_NEAR_RED_MARGIN", 0.15)
 BLACK_REQUIRE_BOTH_SIDES = _cfg("BLACK_REQUIRE_BOTH_SIDES", 1)
 BLACK_SIDE_SEARCH_PX = _cfg("BLACK_SIDE_SEARCH_PX", 80)
 BLACK_SIDE_MIN_ROWS = _cfg("BLACK_SIDE_MIN_ROWS", 1)
+BLACK_GAP_SCAN_MARGIN_PX = _cfg("BLACK_GAP_SCAN_MARGIN_PX", 40)
+BLACK_SEARCH_MARGIN_PX = _cfg("BLACK_SEARCH_MARGIN_PX", 100)
 RED_LAB = _cfg("RED_LAB", (12, 65, 28, 75, 8, 45))
 RED_PIXELS_MIN = _cfg("RED_PIXELS_MIN", 300)
 
@@ -51,6 +54,12 @@ ZONE_MIN_HITS = _cfg("ZONE_MIN_HITS", 1)
 ZONE_HOLD_MS = _cfg("ZONE_HOLD_MS", 0)
 ZONE_SMOOTH = _cfg("ZONE_SMOOTH", 0.9)
 ZONE_MAX_JUMP_PX = _cfg("ZONE_MAX_JUMP_PX", 0)
+# 模式 2 黑色中心跟踪(alpha-beta + 软 ROI 候选筛选)
+BLACK_TRACK_ALPHA = _cfg("BLACK_TRACK_ALPHA", 0.75)
+BLACK_TRACK_BETA = _cfg("BLACK_TRACK_BETA", 0.30)
+BLACK_TRACK_GATE_BASE_PX = _cfg("BLACK_TRACK_GATE_BASE_PX", 90)
+BLACK_TRACK_GATE_SPEED_GAIN = _cfg("BLACK_TRACK_GATE_SPEED_GAIN", 2.0)
+BLACK_TRACK_MAX_DT_S = _cfg("BLACK_TRACK_MAX_DT_S", 0.2)
 # =================================================================
 
 
@@ -74,12 +83,58 @@ def blob_ok(blob, min_pixels, width, height, min_fill=None, max_pixels=None):
 
 
 def collect_blobs(frame, lab, min_pixels, width, height, min_fill=None, merge=True,
-                  max_pixels=None):
+                  max_pixels=None, roi=None):
     """按阈值找块并做空间滤波。merge=False 时不合并相邻块(拆左右红块用)。"""
-    blobs = frame.find_blobs([lab], roi=[0, 0, width, height],
+    if roi is None:
+        roi = [0, 0, width, height]
+    blobs = frame.find_blobs([lab], roi=roi,
                              pixels_threshold=min_pixels, merge=merge)
     return [b for b in blobs
             if blob_ok(b, min_pixels, width, height, min_fill, max_pixels)]
+
+
+def _union_field_box(left, right):
+    if right is None:
+        return left
+    x0 = min(left.x(), right.x())
+    y0 = min(left.y(), right.y())
+    x1 = max(left.x() + left.w(), right.x() + right.w())
+    y1 = max(left.y() + left.h(), right.y() + right.h())
+    return _CandidateBox(x0, y0, x1 - x0 + 1, y1 - y0 + 1)
+
+
+def select_field_pair(field_blobs):
+    """从当前场地色块中挑出左右两块场地,避免把同色物料当场地。
+
+    优先找同一高度、左右分开、合并宽度最大的一对色块;没有合适的一对时
+    退回最大的单块。蓝场里蓝色物料可能比单块场地还大,不能只取最大块。
+    """
+    if not field_blobs:
+        return None, None
+    if len(field_blobs) == 1:
+        return field_blobs[0], None
+
+    best = None
+    best_width = -1.0
+    for i in range(len(field_blobs)):
+        for j in range(i + 1, len(field_blobs)):
+            a, b = field_blobs[i], field_blobs[j]
+            if a.cxf() > b.cxf():
+                a, b = b, a
+            overlap_y = (min(a.y() + a.h(), b.y() + b.h())
+                         - max(a.y(), b.y()))
+            if overlap_y < min(a.h(), b.h()) * 0.2:
+                continue
+            if b.x() < a.x() + a.w() * 0.3:
+                continue
+            union_width = (max(a.x() + a.w(), b.x() + b.w())
+                           - min(a.x(), b.x()))
+            if union_width > best_width:
+                best_width = union_width
+                best = (a, b)
+    if best is not None:
+        return best
+    return max(field_blobs, key=lambda b: b.pixels()), None
 
 
 def near_red(blob, red, margin):
@@ -182,35 +237,60 @@ class _CandidateBox:
     def h(self):
         return self._h
 
+    def pixels(self):
+        return max(1, int(self._w) * int(self._h))
 
-def _scan_middle_strip(frame, blob, field_lab, width, height):
-    """从可能和大片紫色边框粘连的黑块中按行拆分出中间黑条。"""
-    bl_min, bl_max, ba_min, ba_max, bb_min, bb_max = BLACK_LAB
+
+def _scan_middle_strip(frame, blob, field_lab, width, height, black_lab=None,
+                       field_pair=None):
+    """从可能和大片紫色边框粘连的黑块中按行拆分出中间黑条。
+
+    使用行 ROI 的 find_blobs(C 层)拿黑像素段,避免 Python 逐像素算 LAB;
+    有左右场地对时只看两块场地之间的缺口,扫描区域窄很多。
+    """
+    if black_lab is None:
+        black_lab = BLACK_LAB
     x0 = max(0, int(blob.x()))
     y0 = max(0, int(blob.y()))
     x1 = min(width - 1, int(blob.x() + blob.w()))
     y1 = min(height - 1, int(blob.y() + blob.h()))
+    if field_pair is not None and field_pair[1] is not None:
+        left, right = field_pair
+        gap_left = left.x() + left.w()
+        gap_right = right.x()
+        margin = int(BLACK_GAP_SCAN_MARGIN_PX)
+        if gap_left <= gap_right:
+            search_x0 = max(x0, gap_left - margin)
+            search_x1 = min(x1, gap_right + margin)
+        else:
+            gap_center = (gap_left + gap_right) / 2.0
+            search_x0 = max(x0, int(gap_center - margin))
+            search_x1 = min(x1, int(gap_center + margin))
+        if search_x0 > search_x1:
+            return None
+        scan_x = (search_x0, search_x1)
+    else:
+        scan_x = (x0, x1)
+
     accepted = []
     for frac in (0.1, 0.25, 0.4, 0.5, 0.6, 0.75, 0.9):
         py = int(round(y0 + (y1 - y0) * frac))
         if py < 0 or py >= height:
             continue
-        run_start = None
-        for px in range(x0, x1 + 2):
-            is_black = False
-            if px <= x1:
-                rgb = frame.get_pixel(px, py, True)
-                ll, aa, bb = rgb_to_lab(rgb[0], rgb[1], rgb[2])
-                is_black = (bl_min <= ll <= bl_max and ba_min <= aa <= ba_max
-                            and bb_min <= bb <= bb_max)
-            if is_black:
-                if run_start is None:
-                    run_start = px
-            elif run_start is not None:
-                if _run_has_field_both_sides(frame, py, run_start, px - 1,
-                                             field_lab, width):
-                    accepted.append((run_start, px - 1, py))
-                run_start = None
+        row_blobs = frame.find_blobs(
+            [black_lab], roi=[scan_x[0], py, scan_x[1] - scan_x[0] + 1, 1],
+            pixels_threshold=1, merge=False)
+        for run in row_blobs:
+            run_start = run.x()
+            run_end = run.x() + run.w() - 1
+            if field_pair is not None and field_pair[1] is not None:
+                run_cx = (run_start + run_end) / 2.0
+                if not (scan_x[0] <= run_cx <= scan_x[1]):
+                    continue
+            elif not _run_has_field_both_sides(
+                    frame, py, run_start, run_end, field_lab, width):
+                continue
+            accepted.append((run_start, run_end, py))
     if not accepted:
         return None
     min_x = min(item[0] for item in accepted)
@@ -218,6 +298,170 @@ def _scan_middle_strip(frame, blob, field_lab, width, height):
     min_y = min(item[2] for item in accepted)
     max_y = max(item[2] for item in accepted)
     return _CandidateBox(min_x, min_y, max_x - min_x + 1, max_y - min_y + 1)
+
+
+def field_center_box(frame, width, height, field_lab, field_pixels_min):
+    """黑线没检出时,用当前场地色块的左右整体中心作为兜底。
+
+    先找左右两块场地色,取它们外接范围的中心;只有一块场地时取该块中心。
+    真实黑线优先,只有黑线完全没检出时才使用这个兜底。
+    """
+    field_blobs = collect_blobs(
+        frame, field_lab, field_pixels_min, width, height, merge=False)
+    if not field_blobs:
+        return None
+
+    left, right = select_field_pair(field_blobs)
+    if left is None:
+        return None
+    if right is None:
+        cx = left.x() + left.w() / 2.0
+        cy = left.y() + left.h() / 2.0
+    else:
+        box = _union_field_box(left, right)
+        cx = box.x() + box.w() / 2.0
+        cy = box.y() + box.h() / 2.0
+    cx = max(0, min(width - 1, int(round(cx))))
+    cy = max(0, min(height - 1, int(round(cy))))
+    return _CandidateBox(cx - 1, cy - 1, 2, 2)
+
+
+def detect_black_candidates(frame, width, height, field_lab=None,
+                            field_pixels_min=None, black_lab=None):
+    """返回当前帧所有通过场地/黑线约束的黑色候选。
+
+    候选只来自全图检测;紫色边框和黑线粘连且没有直接候选时,再按行拆出
+    中间黑条作为候选。真实黑线是否选用由跟踪器结合预测位置决定。
+    black_lab 可按场地颜色传入(红/蓝使用不同黑线阈值),默认用 BLACK_LAB。
+    """
+    if field_lab is None:
+        field_lab = RED_LAB
+    if field_pixels_min is None:
+        field_pixels_min = RED_PIXELS_MIN
+    if black_lab is None:
+        black_lab = BLACK_LAB
+
+    field_blobs = collect_blobs(
+        frame, field_lab, field_pixels_min, width, height, merge=False)
+    left, right = select_field_pair(field_blobs)
+    if left is None:
+        return []
+    field = _union_field_box(left, right)
+
+    margin = int(BLACK_SEARCH_MARGIN_PX)
+    rx0 = max(0, int(field.x()) - margin)
+    ry0 = max(0, int(field.y()) - margin)
+    rx1 = min(width, int(field.x() + field.w()) + margin)
+    ry1 = min(height, int(field.y() + field.h()) + margin)
+    roi = [rx0, ry0, max(1, rx1 - rx0), max(1, ry1 - ry0)]
+    black_blobs = collect_blobs(
+        frame, black_lab, BLACK_PIXELS_MIN, width, height,
+        ZONE_MIN_FILL_BLACK, max_pixels=BLACK_PIXELS_MAX, roi=roi)
+    near_blobs = [
+        b for b in black_blobs
+        if near_red(b, field, BLACK_NEAR_RED_MARGIN)
+    ]
+    candidates = [
+        b for b in near_blobs
+        if field_on_both_sides(frame, b, field_lab, width, height)
+    ]
+    if candidates:
+        return candidates
+
+    for blob in sorted(near_blobs, key=lambda b: b.pixels(), reverse=True):
+        scanned = _scan_middle_strip(
+            frame, blob, field_lab, width, height, black_lab=black_lab,
+            field_pair=(left, right))
+        if scanned is not None:
+            return [scanned]
+    return []
+
+
+def choose_black_candidate(candidates, predicted=None, movement_px=0.0):
+    """优先从预测位置附近的软 ROI 中选候选;没有附近候选则回到全图候选。"""
+    if not candidates:
+        return None
+    if predicted is None:
+        return max(candidates, key=lambda b: b.pixels())
+
+    gate = (BLACK_TRACK_GATE_BASE_PX
+            + max(0.0, float(movement_px)) * BLACK_TRACK_GATE_SPEED_GAIN)
+    near_candidates = []
+    for blob in candidates:
+        cx = blob.x() + blob.w() / 2.0
+        cy = blob.y() + blob.h() / 2.0
+        if abs(cx - predicted[0]) + abs(cy - predicted[1]) <= gate:
+            near_candidates.append(blob)
+    pool = near_candidates if near_candidates else candidates
+    return max(pool, key=lambda b: b.pixels())
+
+
+class AlphaBetaTracker:
+    """位置/速度 alpha-beta 跟踪器;用于预测候选搜索中心和抑制抖动。"""
+
+    def __init__(self):
+        self.alpha = float(BLACK_TRACK_ALPHA)
+        self.beta = float(BLACK_TRACK_BETA)
+        self.max_dt = float(BLACK_TRACK_MAX_DT_S)
+        self.reset()
+
+    def reset(self):
+        self.initialized = False
+        self.x = self.y = 0.0
+        self.vx = self.vy = 0.0
+        self.last_t = 0.0
+
+    def predict(self, now):
+        if not self.initialized:
+            return None
+        dt = max(0.0, now - self.last_t)
+        if dt > self.max_dt:
+            dt = self.max_dt
+        return (self.x + self.vx * dt, self.y + self.vy * dt)
+
+    def motion_px(self, now):
+        """按当前帧间隔估计这段运动中该留多大的候选门限。"""
+        if not self.initialized:
+            return 0.0
+        dt = min(max(0.0, now - self.last_t), self.max_dt)
+        return (abs(self.vx) + abs(self.vy)) * dt
+
+    def update(self, blob, now):
+        if blob is None:
+            return None  # 第 2 步先不用预测值输出;第 3 步再接管短时丢失
+
+        mx = blob.x() + blob.w() / 2.0
+        my = blob.y() + blob.h() / 2.0
+        bw = float(blob.w())
+        bh = float(blob.h())
+        if not self.initialized:
+            self.initialized = True
+            self.x, self.y = mx, my
+            self.vx = self.vy = 0.0
+            self.last_t = now
+            return (int(round(mx - bw / 2.0)), int(round(my - bh / 2.0)),
+                    int(bw), int(bh))
+
+        dt = now - self.last_t
+        if dt <= 0.0 or dt > self.max_dt:
+            # 超时/异常帧间隔:不拿旧速度外推,直接用当前测量重新开始
+            self.x, self.y = mx, my
+            self.vx = self.vy = 0.0
+            self.last_t = now
+            return (int(round(mx - bw / 2.0)), int(round(my - bh / 2.0)),
+                    int(bw), int(bh))
+
+        pred_x = self.x + self.vx * dt
+        pred_y = self.y + self.vy * dt
+        residual_x = mx - pred_x
+        residual_y = my - pred_y
+        self.x = pred_x + self.alpha * residual_x
+        self.y = pred_y + self.alpha * residual_y
+        self.vx += self.beta * residual_x / dt
+        self.vy += self.beta * residual_y / dt
+        self.last_t = now
+        return (int(round(self.x - bw / 2.0)), int(round(self.y - bh / 2.0)),
+                int(bw), int(bh))
 
 
 class BlackFilter:

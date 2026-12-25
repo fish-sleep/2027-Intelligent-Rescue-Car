@@ -60,6 +60,12 @@ def _field_thresholds():
     return config.RED_LAB, config.RED_PIXELS_MIN
 
 
+def _black_lab():
+    if FIELD_COLOR == "blue":
+        return getattr(config, "BLACK_LAB_BLUE", black.BLACK_LAB)
+    return black.BLACK_LAB
+
+
 def _field_on_both_sides(frame, blob, field_lab):
     """黑块左右边缘外都必须能找到当前场地色,只保留中间分界条带。"""
     l_min, l_max, a_min, a_max, b_min, b_max = field_lab
@@ -130,9 +136,11 @@ def _run_has_field_both_sides(frame, py, run_start, run_end, field_lab):
     return left and right
 
 
-def _scan_middle_strip(frame, blob, field_lab):
+def _scan_middle_strip(frame, blob, field_lab, black_lab=None):
     """大黑块(黑线+紫色边框粘连)里按行找左右都有场地色的黑条。"""
-    bl_min, bl_max, ba_min, ba_max, bb_min, bb_max = black.BLACK_LAB
+    if black_lab is None:
+        black_lab = black.BLACK_LAB
+    bl_min, bl_max, ba_min, ba_max, bb_min, bb_max = black_lab
     x0 = max(0, int(blob.x()))
     y0 = max(0, int(blob.y()))
     x1 = min(CAM_W - 1, int(blob.x() + blob.w()))
@@ -191,8 +199,9 @@ def _detect_middle_black(frame, black_filter, now, field_lab, field_pixels_min):
     field_blobs = black.collect_blobs(
         frame, field_lab, field_pixels_min, CAM_W, CAM_H)
     field = max(field_blobs, key=lambda b: b.pixels()) if field_blobs else None
+    black_lab = _black_lab()
     black_blobs = black.collect_blobs(
-        frame, black.BLACK_LAB, black.BLACK_PIXELS_MIN, CAM_W, CAM_H,
+        frame, black_lab, black.BLACK_PIXELS_MIN, CAM_W, CAM_H,
         black.ZONE_MIN_FILL_BLACK, max_pixels=black.BLACK_PIXELS_MAX)
     if field is None:
         black_blobs = []
@@ -209,7 +218,8 @@ def _detect_middle_black(frame, black_filter, now, field_lab, field_pixels_min):
     if candidate is None and black_blobs:
         # 紫色边框和黑线粘连时,大框左右外侧不一定有红色;按行拆出中间黑条。
         for blob in sorted(black_blobs, key=lambda b: b.pixels(), reverse=True):
-            scanned = _scan_middle_strip(frame, blob, field_lab)
+            scanned = _scan_middle_strip(
+                frame, blob, field_lab, black_lab=black_lab)
             if scanned is not None:
                 candidate = scanned
                 break

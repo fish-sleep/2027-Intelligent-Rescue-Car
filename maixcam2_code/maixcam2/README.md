@@ -16,7 +16,7 @@
 
 - `CHANGDI` → 切到模式 2
 - `WULIAO` → 切回模式 1
-- `BLUE` → 选择蓝色场地阈值（开机默认）
+- `RED` / `BLUE` → 选择红色/蓝色场地阈值（开机默认红色）
 - `RED` → 选择红色场地阈值
 - 场地颜色命令只切换红/蓝阈值，不改变当前模式；`WULIAO`/`CHANGDI` 仍负责模式切换
 
@@ -99,15 +99,17 @@ uart_send("WULIAO");    // 切回物资模式
 
 ```
 (2,x,y,0)\r\n   ← 黑色分界线中心坐标
-(0)\r\n         ← 未识别到黑线
+(0)\r\n         ← 黑线和场地都没有
 ```
 
 - 使用与 `black_center.py` 相同的黑线中心逻辑：黑块必须在当前场地色块内，且黑条左右两侧都要有当前场地色
-- 只有一块黑线与紫色边框粘连成大黑块时，按行拆出左右都有场地色的中间黑条
+- 蓝色物料可能比单块蓝色场地还大，场地必须按“同一高度、左右分开”成对选择，不能只取面积最大的单块
+- 黑线与紫色边框粘连成大黑块时，用场地左右缺口限制扫描范围，按行用 C 层 `find_blobs` 拆出中间黑条，避免 Python 逐像素算 LAB
+- 黑线搜索先按场地整体外接框外扩 ROI 做全图筛选；真实黑线/场地色约束仍然生效
 - 当前场地色（红/蓝）只作为黑线两侧的约束，不再计算/发送左右两侧场地色块中心（11/12）
-- 识别不到黑线直接发 `(0)`，不再用场地色块回退补齐左右两侧
-- 输出坐标经过空间滤波 + 时间滤波：首帧立即输出、丢失不保持旧坐标、跳变不重置、EMA 系数 0.9
-- 快速甩镜头时如果仍然跟不上：先把 `ZONE_SMOOTH` 调到 `1.0`；如果画面本身拖影严重，则需要提高相机帧率、缩短曝光或降低车身转速，软件无法补回已经拍糊的图像
+- 真实黑线优先；黑线未检出但当前场地色块已识别时，用左右场地色块整体中心作为兜底，屏幕标橙色 `BLACK CENTER FALLBACK`，仍发送 `(2,x,y,0)`；连场地色块都没有才发 `(0)`；真实黑线一旦检出，绝不会被场地中心覆盖
+- 每帧先在全图检测所有黑线候选，再用 alpha-beta 预测位置做软 ROI 筛选；预测附近没有候选时会回到全图候选，不做硬裁剪
+- 输出坐标由 alpha-beta 跟踪器更新；首帧直接输出；帧间隔异常时不让旧速度外推
 - `line` 当前固定 0
 
 ## 文件结构
@@ -134,12 +136,16 @@ maixcam2/
 
 ```
 每帧(模式 2):
-  black.collect_blobs()     先找当前场地色(红/蓝)块, 黑线必须在场地色块附近
-  black.detect_black()      黑色分界线: find_blobs(BLACK_LAB) → 空间滤波
-                            → 黑块左右两侧都必须有当前场地色
-                            → 紫边/黑线粘连时按行拆中间黑条
-                            → BlackFilter 时间滤波 → 绿粗框
-  输出: (2,x,y,0);未识别到黑线 → (0)
+  black.collect_blobs()          先找当前场地色(红/蓝)块, 黑线必须在场地色块附近
+  black.detect_black_candidates() 全图取所有黑线候选:
+                                  find_blobs(BLACK_LAB / BLACK_LAB_BLUE) → 空间滤波
+                                  → 黑块左右两侧必须有场地色
+                                  → 紫边/黑线粘连时按行拆中间黑条
+  AlphaBetaTracker.predict()     预测当前位置, 算软 ROI 半径
+  choose_black_candidate()       预测附近有候选则优先选; 没有则回退全图候选
+  AlphaBetaTracker.update()      alpha-beta 更新位置/速度 → 绿粗框
+  黑线无候选 → 场地中心兜底; 场地也没有 → (0)
+  输出: (2,x,y,0)
 ```
 
 关键参数都在 `config.py`，改一处即全链路生效：
@@ -150,17 +156,25 @@ maixcam2/
 | `RED_PIXELS_MIN` | 300 | 红色场地色块最小像素数 |
 | `BLUE_LAB` | (30,70,-20,15,-60,-20) | 蓝色场地 LAB 阈值（现场实测蓝垫 L38.5~56.8、b-40.1~-24） |
 | `BLUE_PIXELS_MIN` | 300 | 蓝色场地色块最小像素数 |
-| `DEFAULT_FIELD_COLOR` | "blue" | 开机默认场地色，收到 RED/BLUE 后切换 |
-| `BLACK_LAB` | (0,30,0,20,-5,40) | 黑色 LAB 阈值（实测黑带 L 11~27、a≈3、b≈3；a 上限 20 排除紫色 a≈30~45） |
+| `DEFAULT_FIELD_COLOR` | "red" | 开机默认场地色，收到 RED/BLUE 后切换 |
+| `BLACK_LAB` | (0,30,0,20,-5,40) | 红场黑色 LAB 阈值（实测黑带 L 11~27、a≈3、b≈3；a 上限 20 排除紫色 a≈30~45） |
+| `BLACK_LAB_BLUE` | (0,30,0,15,-20,40) | 蓝场黑色 LAB 阈值；蓝场暗紫边与黑线粘连时用 a 上限 15，蓝场黑线偏蓝时 b 下限放到 -20 |
 | `BLACK_PIXELS_MIN` | 300 | 黑线像素面积下限，滤掉小阴影/噪点；极远细线（约 150px）需另调低 |
 | `BLACK_REQUIRE_BOTH_SIDES` | 1 | 黑条左右两侧都必须有场地色才认作中间黑线 |
 | `BLACK_SIDE_SEARCH_PX` | 80 | 从黑块左右边缘向外找场地色的搜索距离 |
 | `BLACK_SIDE_MIN_ROWS` | 1 | 3 个采样高度中至少几行左右都有场地色 |
+| `BLACK_GAP_SCAN_MARGIN_PX` | 40 | 左右场地缺口两侧额外扫描的像素 |
+| `BLACK_SEARCH_MARGIN_PX` | 100 | 黑线搜索 ROI 相对场地整体外接框的外扩边距 |
 | `BLACK_PIXELS_MAX` | 20000 | 黑线像素面积上限，滤掉大片阴影/背景/紫色 |
-| `ZONE_MIN_HITS` | 1 | 连续 N 帧确认后才上报；1=首帧立即输出 |
-| `ZONE_HOLD_MS` | 0 | 丢失时保持上次输出的时间；高速运动用 0 |
-| `ZONE_SMOOTH` | 0.9 | EMA 平滑系数（越小越稳、越滞后） |
-| `ZONE_MAX_JUMP_PX` | 0 | 超过此位移视为换目标重计数；0=不因跳变重置 |
+| `ZONE_MIN_HITS` | 1 | `black_center`/独立 `black.py` 的连续帧确认；模式 2 主程序改用 alpha-beta |
+| `ZONE_HOLD_MS` | 0 | `black_center`/独立 `black.py` 的丢失保持时间 |
+| `ZONE_SMOOTH` | 0.9 | `black_center`/独立 `black.py` 的 EMA 平滑系数 |
+| `ZONE_MAX_JUMP_PX` | 0 | `black_center`/独立 `black.py` 的跳变重置阈值 |
+| `BLACK_TRACK_ALPHA` | 0.75 | alpha-beta 位置修正系数 |
+| `BLACK_TRACK_BETA` | 0.30 | alpha-beta 速度修正系数 |
+| `BLACK_TRACK_GATE_BASE_PX` | 90 | 预测位置软 ROI 的基础半径 |
+| `BLACK_TRACK_GATE_SPEED_GAIN` | 2.0 | 软 ROI 随速度×时间扩大的系数 |
+| `BLACK_TRACK_MAX_DT_S` | 0.2 | 帧间隔超过此值时不信任旧速度，重新初始化 |
 | `CONFIDENCE_THRESHOLD` | 0.65 | 模式 1 YOLO 置信度阈值 |
 | `EXCLUDE_TARGETS_IN_ZONE` | 1 | 模式 1 是否排除场地内目标 |
 | `ZONE_RING_MARGIN_PX` | 12 | 目标框外采样圈间距（取 1 倍和 2 倍两圈） |
@@ -208,4 +222,4 @@ maixcam2/
 - **模型标签顺序强校验**：启动时校验模型 labels 必须为 `(ordinary_supply, core_supply, casualty, hazard)`，顺序错了直接报错，防止类型编号错位
 - **RawYOLO11Detector**：模式 1 手动解码模型双输出（DFL + Sigmoid），绕开 MaixPy 内置 YOLO11 对 4 类别模型的后处理 bug，勿轻易换回 `nn.YOLO11`
 - **黑线依赖场地色块**：画面里没有当前场地色的色块时不会识别黑线（输出 `(0)`）
-- **STM32 侧适配**：模式 2 现在只发送黑色分界线中心：`(2,x,y,0)`（4 个字段）；未识别到黑线发送 `(0)`
+- **STM32 侧适配**：模式 2 现在只发送黑色分界线中心：`(2,x,y,0)`（4 个字段）；黑线漏检时用场地中心兜底，场地也没有才发送 `(0)`

@@ -36,6 +36,8 @@ typedef enum {
 /* 场地模式左右投放区（被黑线分开）：11=左侧区域1，12=右侧区域2。 */
 #define CAM_COLOR_ZONE1                 (11U)
 #define CAM_COLOR_ZONE2                 (12U)
+/* 旧版场地帧 (2,x,y,0)：t=2 表示黑色中线（与旧 CAM_COLOR_BLUE 数值相同）。 */
+#define CAM_COLOR_BLACK_LEGACY          (2U)
 #define CAM_MODE_FLAG_TARGET            (0U)
 #define CAM_MODE_FLAG_FIELD             (1U)
 #define CAM_MODE_FLAG_FIELD_LIST        (2U)
@@ -45,6 +47,7 @@ typedef struct {
     uint8_t color;
     int32_t x;
     int32_t y;
+    /* 旧协议为标定距离；场地模式当前复用为黑色中线中心 x 像素(0=未知)。 */
     int32_t line_mm;
     uint32_t frame_sequence;
 } CAM_ColorTarget;
@@ -89,6 +92,8 @@ uint8_t CAM_GetColorTargets(CAM_ColorTarget *targets, uint8_t capacity);
 
 /** 通过 USART3 向摄像头发送一段原始 ASCII 命令，不自动添加换行。 */
 HAL_StatusTypeDef CAM_SendCommand(const char *command);
+/** 清空最新视觉帧、解析中的半帧和帧序号，用于预检/复检前丢弃旧串口数据。 */
+void CAM_ClearFrames(void);
 
 /** 转发 HAL_UARTEx_RxEventCallback，用于处理 DMA 已接收的数据。 */
 void CAM_UART_RxEventCallback(UART_HandleTypeDef *huart, uint16_t size);

@@ -22,7 +22,7 @@ extern "C" {
  * 说明电机与轮子之间不是 1:1 直连（有减速/同步带），
  * 所以这里必须用实测值，不能按轮径折算，否则所有直线距离都会跑偏。
  */
-#define DRIVE_WHEEL_TRAVEL_PER_REV_MM       (280.0f)
+#define DRIVE_WHEEL_TRAVEL_PER_REV_MM       (220.0f)
 
 /* 两侧驱动轮中心间距，实测 180 mm。 */
 #define DRIVE_TRACK_WIDTH_MM                (180.0f)
@@ -150,6 +150,9 @@ float Drive_GetDistanceErrorMm(void);
 float Drive_GetHeadingKp(void);
 float Drive_GetHeadingKd(void);
 float Drive_GetDistanceKp(void);
+
+/** 获取场地坐标系下的航向角速度，单位 度/秒；IMU 无效时返回 0。 */
+float Drive_GetYawRateDps(void);
 
 /** 航向保持：用航向 PID 原地修正，把车头保持在目标航向。 */
 void Drive_HoldHeading(float target_heading_deg);

@@ -368,6 +368,19 @@ uint8_t CAM_GetTargets(CAM_Target *targets, uint8_t capacity)
     return copied_count;
 }
 
+void CAM_ClearFrames(void)
+{
+    uint32_t primask;
+
+    primask = __get_PRIMASK();
+    __disable_irq();
+    memset((void *)CAM_Data, 0, sizeof(CAM_Data));
+    CAM_DataCount = 0U;
+    CAM_FrameSequence = 0U;
+    cam_discard_partial_frame();
+    if (primask == 0U) __enable_irq();
+}
+
 void CAM_SetReceiveMode(CAM_ReceiveMode mode)
 {
     uint32_t primask;
@@ -454,7 +467,8 @@ uint8_t CAM_GetColorTargets(CAM_ColorTarget *targets, uint8_t capacity)
         for (offset = 0U; offset < value_count; offset += 4U) {
             value_t = CAM_Data[offset];
             if ((value_t != (int32_t)CAM_COLOR_ZONE1) &&
-                (value_t != (int32_t)CAM_COLOR_ZONE2)) {
+                (value_t != (int32_t)CAM_COLOR_ZONE2) &&
+                (value_t != (int32_t)CAM_COLOR_BLACK_LEGACY)) {
                 continue;
             }
             if (count >= capacity) break;

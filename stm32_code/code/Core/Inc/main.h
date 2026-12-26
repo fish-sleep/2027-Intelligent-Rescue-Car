@@ -57,6 +57,8 @@ void Error_Handler(void);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
+#define KEY_Pin GPIO_PIN_0
+#define KEY_GPIO_Port GPIOC
 #define Left_TX_Pin GPIO_PIN_0
 #define Left_TX_GPIO_Port GPIOA
 #define Left_RX_Pin GPIO_PIN_1
@@ -65,12 +67,16 @@ void Error_Handler(void);
 #define IMU_TX_GPIO_Port GPIOA
 #define IMU_RX_Pin GPIO_PIN_3
 #define IMU_RX_GPIO_Port GPIOA
+#define Mode_Pin GPIO_PIN_4
+#define Mode_GPIO_Port GPIOA
 #define Pitch_Pin GPIO_PIN_6
 #define Pitch_GPIO_Port GPIOA
-#define Mode_Pin GPIO_PIN_7
-#define Mode_GPIO_Port GPIOE
+#define ModeE7_Pin GPIO_PIN_7
+#define ModeE7_GPIO_Port GPIOE
 #define Yaw_Pin GPIO_PIN_13
 #define Yaw_GPIO_Port GPIOE
+#define TUI_Pin GPIO_PIN_14
+#define TUI_GPIO_Port GPIOE
 #define CAM_TX_Pin GPIO_PIN_10
 #define CAM_TX_GPIO_Port GPIOB
 #define CAM_RX_Pin GPIO_PIN_11
@@ -97,6 +103,11 @@ void Error_Handler(void);
 #define MAIN_CAMERA_Y_INSPECTION_DEG       (45.0f)  /* 低头复检角度 */
 #define MAIN_CAMERA_Y_FIELD_DEG            (70.0f)  /* 场地模式俯仰角度 */
 #define MAIN_CAMERA_Y_SMASH_DEG            (60.0f)  /* 原成簇撞散低头角度（正式流程未使用，调试模式仍输出该角度） */
+
+/* 前面推台舵机（通道 3，PE14）：90° 默认铲刀贴地，60° 抬起。 */
+#define MAIN_PUSHER_SERVO_INDEX            (3U)
+#define MAIN_PUSHER_DOWN_DEG               (90.0f)
+#define MAIN_PUSHER_UP_DEG                 (70.0f)
 
 /* USER CODE END Private defines */
 

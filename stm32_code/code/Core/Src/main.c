@@ -36,9 +36,10 @@
 #include "CAM.h"
 #include "Menu.h"
 /* USER CODE END PTD */
+
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-/* 上电后先执行前往中心动作，到达中心后由 MEMU 执行合爪。 */
+/* 按下 PC0 后先执行前往中心动作，到达中心后由 MEMU 执行合爪。 */
 #define MAIN_START_CENTER_ENABLE  (1U)
 /* 上电后首次前往场地中心的坐标、行驶朝向和最终朝向。 */
 #define MAIN_START_CENTER_X_MM    (1500.0f)
@@ -46,6 +47,10 @@
 #define MAIN_START_CENTER_R0_DEG  (45.0f)
 #define MAIN_START_CENTER_DIR     (0U)
 #define MAIN_START_CENTER_R1_DEG  (45.0f)
+/* PC0 启动前，摄像头场地模式/颜色命令的重发周期。 */
+#define MAIN_PRE_START_SEND_PERIOD_MS (500U)
+/* 推台抬起后再开始运动，等舵机实际抬到位。 */
+#define MAIN_PUSHER_SETTLE_MS          (500U)
 /*
  * 摄像头俯仰舵机角度（搜索 / 低头复检 / 场地）统一放在
  * main.h 的"舵机角度调试区"（MAIN_CAMERA_Y_*）。放在 main.c 里的宏
@@ -131,26 +136,12 @@ int main(void)
   MX_TIM3_Init();
   /* USER CODE BEGIN 2 */
 
-	/* 启动串口1中断接收：接收 VOFA+ 下发的 PID 参数 */
-	(void)HAL_UART_Receive_IT(&huart1, &g_vofa_rx_byte, 1U);
+//	/* 启动串口1中断接收：接收 VOFA+ 下发的 PID 参数 */
+//	(void)HAL_UART_Receive_IT(&huart1, &g_vofa_rx_byte, 1U);
 
 	if (CAM_Init() != HAL_OK)
 	{
 		Error_Handler();
-	}
-
-	/*
-	 * 上电后、进入任何 while 循环之前只发一次：
-	 * 读 PE7(Mode_Pin) 电平，低电平发 "RED"，高电平发 "BLUE"，
-	 * 通知摄像头本次要识别的场地。
-	 */
-	if (HAL_GPIO_ReadPin(Mode_GPIO_Port, Mode_Pin) == GPIO_PIN_RESET)
-	{
-		(void)CAM_SendCommand("RED");
-	}
-	else
-	{
-		(void)CAM_SendCommand("BLUE");
 	}
 
 	/* 初始化两个舵机：PA6 摄像头 Y 轴=70°、PE13 夹爪合拢=50°。 */
@@ -177,6 +168,82 @@ int main(void)
 	Drive_Stop();
 	START_FLAG = 0U;
 
+  /*
+   * 上电停车等待 PC0 启动：
+   *   PA4(Mode_Pin) 低电平 = 红色场地，发送 RED；
+   *   PA4 高电平 = 蓝色场地，发送 BLUE；
+   *   等待期间让摄像头保持在 CHANGDI 场地模式，持续输出场地数据；
+   *   摄像头尚未切到场地模式时，每 500ms 重发 CHANGDI 和当前颜色命令。
+   * 按下 PC0（低电平）后才进入后面的场地中心导航和任务流程。
+   */
+  {
+    uint8_t color_is_blue;
+    uint8_t last_color_is_blue;
+    uint32_t last_send_tick;
+
+    last_color_is_blue = 0xFFU;
+    last_send_tick = 0U;
+    CAM_SetReceiveMode(CAM_RECEIVE_COLOR_TARGET);
+    while (1)
+    {
+      uint32_t now;
+      uint8_t button_pressed;
+
+      now = HAL_GetTick();
+      color_is_blue = (uint8_t)(
+          HAL_GPIO_ReadPin(Mode_GPIO_Port, Mode_Pin) != GPIO_PIN_RESET);
+
+      if ((uint32_t)(now - last_send_tick) >= MAIN_PRE_START_SEND_PERIOD_MS)
+      {
+        if ((last_color_is_blue == 0xFFU) ||
+            (color_is_blue != last_color_is_blue))
+        {
+          (void)CAM_SendCommand(color_is_blue ? "BLUE" : "RED");
+          last_color_is_blue = color_is_blue;
+        }
+        if (CAM_FrameSequence == 0U)
+        {
+          /* 摄像头可能还没启动完，继续重发场地模式和颜色。 */
+          (void)CAM_SendCommand("CHANGDI");
+          (void)CAM_SendCommand(color_is_blue ? "BLUE" : "RED");
+          last_color_is_blue = color_is_blue;
+        }
+        last_send_tick = now;
+      }
+
+      Drive_Update();
+      button_pressed = (uint8_t)(
+          HAL_GPIO_ReadPin(KEY_GPIO_Port, KEY_Pin) == GPIO_PIN_RESET);
+      if (button_pressed != 0U)
+      {
+        HAL_Delay(20U);
+        if (HAL_GPIO_ReadPin(KEY_GPIO_Port, KEY_Pin) == GPIO_PIN_RESET)
+        {
+          break;
+        }
+      }
+      HAL_Delay(1U);
+    }
+  }
+
+  /* 上电去场地中心前抬起前面推台，避免铲刀贴地拖行。 */
+  if (Servo_SetAngle(MAIN_PUSHER_SERVO_INDEX,
+                     MAIN_PUSHER_UP_DEG) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  {
+    uint32_t pusher_settle_tick;
+
+    pusher_settle_tick = HAL_GetTick();
+    /* 等待推台抬起期间继续 Drive_Update，避免电机反馈超时。 */
+    while ((uint32_t)(HAL_GetTick() - pusher_settle_tick) <
+           MAIN_PUSHER_SETTLE_MS)
+    {
+      Drive_Update();
+      HAL_Delay(1U);
+    }
+  }
 
 #if MAIN_START_CENTER_ENABLE
   /* 出发前发送 WULIAO，并准备好到达中心后的自动流程。 */
@@ -208,7 +275,7 @@ int main(void)
     HAL_Delay(1U);
   }
 
-  /* 到达中心后由 MEMU_Run() 执行合爪并进入搜索，这里不再写死舵机动作。 */
+  /* 到达中心后由 MEMU_Run() 执行合爪并进入搜索。 */
 
 #endif /* MAIN_START_CENTER_ENABLE */
 
@@ -229,12 +296,12 @@ int main(void)
     /* 救援任务：搜索/跟踪/抓取/运送/投放 */
     MEMU_Run();
 
-    /* 每 20ms 通过串口1上传航向/距离误差给 VOFA+ */
-    if ((uint32_t)(HAL_GetTick() - g_vofa_last_upload_tick) >= 20U)
-    {
-      g_vofa_last_upload_tick = HAL_GetTick();
-      VOFA_Upload();
-    }
+//    /* 每 20ms 通过串口1上传航向/距离误差给 VOFA+ */
+//    if ((uint32_t)(HAL_GetTick() - g_vofa_last_upload_tick) >= 20U)
+//    {
+//      g_vofa_last_upload_tick = HAL_GetTick();
+//      VOFA_Upload();
+//    }
 
     HAL_Delay(1);
   }

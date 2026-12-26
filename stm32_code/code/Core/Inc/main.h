@@ -104,7 +104,7 @@ void Error_Handler(void);
 #define MAIN_CAMERA_Y_FIELD_DEG            (70.0f)  /* 场地模式俯仰角度 */
 #define MAIN_CAMERA_Y_SMASH_DEG            (60.0f)  /* 原成簇撞散低头角度（正式流程未使用，调试模式仍输出该角度） */
 
-/* 前面推台舵机（通道 3，PE14）：90° 默认铲刀贴地，120° 抬起。 */
+/* 前面推台舵机（通道 3，PE14）：90° 默认铲刀贴地，60° 抬起。 */
 #define MAIN_PUSHER_SERVO_INDEX            (3U)
 #define MAIN_PUSHER_DOWN_DEG               (90.0f)
 #define MAIN_PUSHER_UP_DEG                 (70.0f)

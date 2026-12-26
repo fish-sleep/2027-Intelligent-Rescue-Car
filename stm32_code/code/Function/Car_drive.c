@@ -1481,8 +1481,7 @@ static HAL_StatusTypeDef drive_start_continuous_forward(float rpm, float steer_r
         (drive_value_is_valid(steer_rpm) == 0U) ||
         (rpm <= 0.0f) ||
         (g_initialized == 0U) ||
-        (Drive_HasValidPose() == 0U) ||
-        (Drive_IsBusy() != 0U)) {
+        (Drive_HasValidPose() == 0U)) {
         return HAL_ERROR;
     }
 

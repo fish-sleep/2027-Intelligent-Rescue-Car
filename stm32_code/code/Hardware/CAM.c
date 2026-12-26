@@ -368,6 +368,19 @@ uint8_t CAM_GetTargets(CAM_Target *targets, uint8_t capacity)
     return copied_count;
 }
 
+void CAM_ClearFrames(void)
+{
+    uint32_t primask;
+
+    primask = __get_PRIMASK();
+    __disable_irq();
+    memset((void *)CAM_Data, 0, sizeof(CAM_Data));
+    CAM_DataCount = 0U;
+    CAM_FrameSequence = 0U;
+    cam_discard_partial_frame();
+    if (primask == 0U) __enable_irq();
+}
+
 void CAM_SetReceiveMode(CAM_ReceiveMode mode)
 {
     uint32_t primask;

@@ -49,6 +49,8 @@
 #define MAIN_START_CENTER_R1_DEG  (45.0f)
 /* PC0 启动前，摄像头场地模式/颜色命令的重发周期。 */
 #define MAIN_PRE_START_SEND_PERIOD_MS (500U)
+/* 推台抬起后再开始运动，等舵机实际抬到位。 */
+#define MAIN_PUSHER_SETTLE_MS          (500U)
 /*
  * 摄像头俯仰舵机角度（搜索 / 低头复检 / 场地）统一放在
  * main.h 的"舵机角度调试区"（MAIN_CAMERA_Y_*）。放在 main.c 里的宏
@@ -224,6 +226,24 @@ int main(void)
     }
   }
 
+  /* 上电去场地中心前抬起前面推台，避免铲刀贴地拖行。 */
+  if (Servo_SetAngle(MAIN_PUSHER_SERVO_INDEX,
+                     MAIN_PUSHER_UP_DEG) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  {
+    uint32_t pusher_settle_tick;
+
+    pusher_settle_tick = HAL_GetTick();
+    /* 等待推台抬起期间继续 Drive_Update，避免电机反馈超时。 */
+    while ((uint32_t)(HAL_GetTick() - pusher_settle_tick) <
+           MAIN_PUSHER_SETTLE_MS)
+    {
+      Drive_Update();
+      HAL_Delay(1U);
+    }
+  }
 
 #if MAIN_START_CENTER_ENABLE
   /* 出发前发送 WULIAO，并准备好到达中心后的自动流程。 */

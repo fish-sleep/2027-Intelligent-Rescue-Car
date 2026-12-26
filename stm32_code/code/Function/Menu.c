@@ -22,8 +22,7 @@ typedef enum {
     RESCUE_PRECHECK_LOWER,        /* 合爪前预检：前进到位后先低头识别目标，爪还开着。 */
     RESCUE_WAIT_PRECHECK,         /* 合爪前预检：等若干帧确认夹爪区域里只有目标这一块。 */
     RESCUE_WAIT_CLAW_CLOSE,       /* 合爪与镜头检视并行，等两路舵机到位。 */
-    RESCUE_WAIT_INSPECTION_BACKOFF, /* 合爪后先后退100mm，再进入复检。 */
-    RESCUE_WAIT_INSPECTION_DELAY, /* 后退到位后再延时，丢弃旧帧，只用最新画面复检。 */
+    RESCUE_WAIT_INSPECTION_DELAY, /* 合爪后再延时，丢弃旧帧，只用最新画面复检。 */
     RESCUE_WAIT_CAMERA_INSPECTION,
     RESCUE_WAIT_CONFIRM_CLAW_OPEN,
     RESCUE_FIELD_TURN_TO_PLACE,    /* 复检后按全局位姿算方位角，原地掉头朝向投放区。 */
@@ -182,8 +181,7 @@ typedef enum {
 #define MEMU_BLUE_KNOCK_MAX_FORWARD_MM     (400.0f)
 #define MEMU_SERVO_SETTLE_MS               (500U)
 #define MEMU_ADJUST_SETTLE_MS              (100U)
-/* 合爪完成后先后退一段，再延时开始复检，只使用之后到达的新帧，避免旧画面误判。 */
-#define MEMU_INSPECTION_BACKOFF_MM         (100.0f)
+/* 合爪完成后额外等待一段时间再开始复检，只使用之后到达的新帧，避免旧画面误判。 */
 #define MEMU_INSPECTION_DELAY_MS           (200U)
 #define MEMU_INSPECTION_MAX_FRAMES         (10U)
 #define MEMU_INSPECTION_REQUIRED_FRAMES    (5U)
@@ -1815,8 +1813,14 @@ void MEMU_Run(void)
                 MEMU_RescueFail();
             } else if ((Drive_GetState() == DRIVE_STATE_ARRIVED) ||
                        (Drive_GetState() == DRIVE_STATE_IDLE)) {
-                /* 到达中心后先合爪，等待舵机到位再进入搜索。 */
-                if (Servo_SetAngle(2U, MEMU_CLAW_CLOSE_DEG) == HAL_OK) {
+                /*
+                 * 到达中心后放下前面推台到默认 90° 铲刀贴地，
+                 * 同时合爪，等待舵机到位再进入搜索。
+                 */
+                if ((Servo_SetAngle(MAIN_PUSHER_SERVO_INDEX,
+                                    MAIN_PUSHER_DOWN_DEG) == HAL_OK) &&
+                    (Servo_SetAngle(2U,
+                                    MEMU_CLAW_CLOSE_DEG) == HAL_OK)) {
                     g_rescue_servo_start_tick = now;
                     g_rescue_state = RESCUE_WAIT_START_CLAW;
                 } else {
@@ -2208,23 +2212,13 @@ void MEMU_Run(void)
             break;
 
         case RESCUE_WAIT_CLAW_CLOSE:
-            /* 合爪到位（镜头在预检时已低头），等舵机稳定后先夹紧后退100mm。 */
+            /* 合爪到位（镜头在预检时已低头），等舵机稳定。 */
             if ((uint32_t)(now - g_rescue_servo_start_tick) >=
                 MEMU_SERVO_SETTLE_MS) {
-                if (MEMU_MoveBackward(MEMU_INSPECTION_BACKOFF_MM) == HAL_OK) {
-                    g_rescue_state = RESCUE_WAIT_INSPECTION_BACKOFF;
-                } else {
-                    MEMU_RescueFail();
-                }
-            }
-            break;
-
-        case RESCUE_WAIT_INSPECTION_BACKOFF:
-            /* 夹紧物料后退到位后再排空旧帧，开始复检。 */
-            if (Drive_GetState() == DRIVE_STATE_ERROR) {
-                MEMU_RescueFail();
-            } else if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
-                Drive_Stop();
+                /*
+                 * 合爪稳定后再延时一段时间才开始接受复检帧；
+                 * 这一段用来把合爪过程中/之前的旧画面全部排掉。
+                 */
                 g_rescue_servo_start_tick = now;
                 g_rescue_state = RESCUE_WAIT_INSPECTION_DELAY;
             }
@@ -2518,11 +2512,14 @@ void MEMU_Run(void)
             if ((field_approach_y_valid != 0U) &&
                 (field_approach_y >= MEMU_FIELD_RED_Y_MIN)) {
                 /*
-                 * 选中的投放区已到位：停车，摆正 -90° 后进入
-                 * 大开爪/推进/后退投放动作组。
+                 * 选中的投放区已到位：停车，抬起前面推台到 120°，
+                 * 摆正 -90° 后进入大开爪/推进/后退投放动作组。
                  */
                 Drive_Stop();
-                if (Go_mm(0.0f, MEMU_FINAL_HEADING_DEG) == HAL_OK) {
+                if (Servo_SetAngle(MAIN_PUSHER_SERVO_INDEX,
+                                   MAIN_PUSHER_UP_DEG) != HAL_OK) {
+                    MEMU_RescueFail();
+                } else if (Go_mm(0.0f, MEMU_FINAL_HEADING_DEG) == HAL_OK) {
                     g_rescue_state = RESCUE_FIELD_ALIGN_PUSH;
                 } else {
                     MEMU_RescueFail();
@@ -2658,6 +2655,12 @@ void MEMU_Run(void)
                 }
                 if (Servo_SetAngle(2U,
                                    MEMU_CLAW_CLOSE_DEG) != HAL_OK) {
+                    MEMU_RescueFail();
+                    break;
+                }
+                /* 投放结束、开始搜索下一轮前，把前面推台放回默认 90° 铲刀状态。 */
+                if (Servo_SetAngle(MAIN_PUSHER_SERVO_INDEX,
+                                   MAIN_PUSHER_DOWN_DEG) != HAL_OK) {
                     MEMU_RescueFail();
                     break;
                 }

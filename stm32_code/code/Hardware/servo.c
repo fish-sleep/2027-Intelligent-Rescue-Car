@@ -11,13 +11,15 @@ typedef struct
 static const ServoChannel_t servo_channels[SERVO_COUNT] =
 {
   {&htim3, TIM_CHANNEL_1}, /* 1 号：PA6，摄像头 Y 轴 */
-  {&htim1, TIM_CHANNEL_3}  /* 2 号：PE13，夹爪（单舵机经连杆同步两片爪） */
+  {&htim1, TIM_CHANNEL_3}, /* 2 号：PE13，夹爪（单舵机经连杆同步两片爪） */
+  {&htim1, TIM_CHANNEL_4}  /* 3 号：PE14，前面推台（90° 铲刀贴地，120° 抬起） */
 };
 
 static const float servo_initial_angles[SERVO_COUNT] =
 {
   SERVO_1_INITIAL_ANGLE_DEG,
-  SERVO_2_INITIAL_ANGLE_DEG
+  SERVO_2_INITIAL_ANGLE_DEG,
+  SERVO_3_INITIAL_ANGLE_DEG
 };
 
 static float current_angles[SERVO_COUNT];

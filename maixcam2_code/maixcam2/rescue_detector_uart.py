@@ -26,7 +26,7 @@ STRIDES = (8, 16, 32)  # YOLO11 三个检测头的下采样步长
 MAX_NMS_CANDIDATES = 300  # 进入 NMS 的最大候选框数,控制计算量
 MODE_TARGET = 1  # 模式 1:目标(物资/伤员/危险品)检测
 MODE_ZONE = 2  # 模式 2:当前场地色块(红/蓝) + 黑色边界;只发送黑色中心(2,x,y,0)
-START_IN_ZONE_MODE = 1  # 开机是否直接进入模式 2(1=开机就场地色/黑识别,0=先停在模式 1)
+START_IN_ZONE_MODE = 0 # 开机是否直接进入模式 2(1=开机就场地色/黑识别,0=先停在模式 1)
 
 
 class Detection:

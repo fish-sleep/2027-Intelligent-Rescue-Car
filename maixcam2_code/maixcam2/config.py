@@ -34,7 +34,7 @@ RED_PIXELS_MIN = 300  # 红块至少这么多像素才算数,滤掉噪点
 # 现场实拍(blue_live_0):蓝垫 L 38.5~56.8、a -4.2~6.2、b -40.1~-24.0;
 # 紫色边框 a 偏高;蓝色物料(参考图) L 15~48、b -31~-16。
 # BLUE_LAB 用于模式 2 找场地;ZONE_MAT_BLUE_LAB 是强证据用的严格阈值。
-DEFAULT_FIELD_COLOR = "red"  # red / blue; 收到 RED/BLUE 后切换
+DEFAULT_FIELD_COLOR = "blue"  # red / blue; 收到 RED/BLUE 后切换
 BLUE_LAB = (30, 70, -20, 15, -60, -20)
 BLUE_PIXELS_MIN = 300
 
@@ -60,6 +60,10 @@ BLACK_SIDE_SEARCH_PX = 80   # 从黑块左右边缘向外找场地色的搜索�
 BLACK_SIDE_MIN_ROWS = 1     # 3 个采样高度中至少几个高度左右都有场地色
 BLACK_GAP_SCAN_MARGIN_PX = 40  # 按行拆分时,在左右场地缺口两侧额外扫描的像素
 BLACK_SEARCH_MARGIN_PX = 100  # 黑线全图搜索时,按场地整体外接框外扩的 ROI 边距
+# 场地成对评分时,黑线必须位于左右场地之间,并具备线状高度/宽度
+BLACK_SUPPORT_MIN_HEIGHT_RATIO = 0.30  # 黑线高度至少占场地合并高度的比例
+BLACK_SUPPORT_MAX_WIDTH_RATIO = 0.60   # 黑线宽度最多占场地合并宽度的比例
+BLACK_SUPPORT_WEIGHT = 0.50            # 黑线支撑对场地配对分数的加权
 # 注意:没有场地色块时不再认黑(不做面积兜底),只识别"场地框内"的黑色。
 ZONE_PREFER_BLACK = 1  # 同帧场地色/黑都有时:0=优先报场地色(t=1),1=优先报黑(t=2)
 

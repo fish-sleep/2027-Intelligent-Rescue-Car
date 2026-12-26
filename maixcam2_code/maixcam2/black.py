@@ -45,6 +45,9 @@ BLACK_SIDE_SEARCH_PX = _cfg("BLACK_SIDE_SEARCH_PX", 80)
 BLACK_SIDE_MIN_ROWS = _cfg("BLACK_SIDE_MIN_ROWS", 1)
 BLACK_GAP_SCAN_MARGIN_PX = _cfg("BLACK_GAP_SCAN_MARGIN_PX", 40)
 BLACK_SEARCH_MARGIN_PX = _cfg("BLACK_SEARCH_MARGIN_PX", 100)
+BLACK_SUPPORT_MIN_HEIGHT_RATIO = _cfg("BLACK_SUPPORT_MIN_HEIGHT_RATIO", 0.30)
+BLACK_SUPPORT_MAX_WIDTH_RATIO = _cfg("BLACK_SUPPORT_MAX_WIDTH_RATIO", 0.60)
+BLACK_SUPPORT_WEIGHT = _cfg("BLACK_SUPPORT_WEIGHT", 0.50)
 RED_LAB = _cfg("RED_LAB", (12, 65, 28, 75, 8, 45))
 RED_PIXELS_MIN = _cfg("RED_PIXELS_MIN", 300)
 
@@ -103,11 +106,52 @@ def _union_field_box(left, right):
     return _CandidateBox(x0, y0, x1 - x0 + 1, y1 - y0 + 1)
 
 
-def select_field_pair(field_blobs):
+def _pair_black_support(left, right, black_blobs):
+    """计算一对左右场地中间是否存在可信黑线,返回 0~1。"""
+    if not black_blobs:
+        return 0.0
+    gap_left = left.x() + left.w()
+    gap_right = right.x()
+    gap_lo = min(gap_left, gap_right)
+    gap_hi = max(gap_left, gap_right)
+    margin = float(BLACK_GAP_SCAN_MARGIN_PX)
+    field_y0 = min(left.y(), right.y())
+    field_y1 = max(left.y() + left.h(), right.y() + right.h())
+    field_h = max(1.0, float(field_y1 - field_y0))
+    union_w = max(1.0, float(
+        max(left.x() + left.w(), right.x() + right.w())
+        - min(left.x(), right.x())))
+    best = 0.0
+    for blob in black_blobs:
+        cx = blob.x() + blob.w() / 2.0
+        if cx < gap_lo - margin or cx > gap_hi + margin:
+            continue
+        overlap_y = (min(blob.y() + blob.h(), field_y1)
+                     - max(blob.y(), field_y0))
+        overlap_ratio = max(0.0, overlap_y) / field_h
+        if overlap_ratio < 0.2:
+            continue
+        height_ratio = blob.h() / field_h
+        width_ratio = blob.w() / union_w
+        if height_ratio < BLACK_SUPPORT_MIN_HEIGHT_RATIO:
+            continue
+        if width_ratio > BLACK_SUPPORT_MAX_WIDTH_RATIO:
+            continue
+        support = min(1.0, height_ratio) * max(0.0, 1.0 - width_ratio)
+        if not (gap_lo <= cx <= gap_hi):
+            support *= 0.5  # 只在缺口附近、不算严格夹在中间
+        support *= min(1.0, overlap_ratio / 0.5)
+        if support > best:
+            best = support
+    return best
+
+
+def select_field_pair(field_blobs, black_blobs=None):
     """从当前场地色块中挑出左右两块场地,避免把同色物料当场地。
 
-    优先找同一高度、左右分开、合并宽度最大的一对色块;没有合适的一对时
-    退回最大的单块。蓝场里蓝色物料可能比单块场地还大,不能只取最大块。
+    先按同一高度、左右分开、合并宽度做几何筛选;若传入黑色候选,
+    再用“中间有可信黑线”给这一对场地加支撑分,避免选到蓝色物料。
+    没有黑线时仍然只用几何配对,并保留最大单块兜底。
     """
     if not field_blobs:
         return None, None
@@ -115,7 +159,7 @@ def select_field_pair(field_blobs):
         return field_blobs[0], None
 
     best = None
-    best_width = -1.0
+    best_score = -1.0
     for i in range(len(field_blobs)):
         for j in range(i + 1, len(field_blobs)):
             a, b = field_blobs[i], field_blobs[j]
@@ -129,8 +173,10 @@ def select_field_pair(field_blobs):
                 continue
             union_width = (max(a.x() + a.w(), b.x() + b.w())
                            - min(a.x(), b.x()))
-            if union_width > best_width:
-                best_width = union_width
+            support = _pair_black_support(a, b, black_blobs)
+            score = union_width * (1.0 + BLACK_SUPPORT_WEIGHT * support)
+            if score > best_score:
+                best_score = score
                 best = (a, b)
     if best is not None:
         return best
@@ -143,7 +189,7 @@ def near_red(blob, red, margin):
         return False
     mx = red.w() * margin
     my = red.h() * margin
-    cx = blob.x() + blob.w() / 2.0
+    cx = blob.x() + blob.w() / 2.0                   
     cy = blob.y() + blob.h() / 2.0
     return (red.x() - mx <= cx <= red.x() + red.w() + mx
             and red.y() - my <= cy <= red.y() + red.h() + my)
@@ -343,20 +389,15 @@ def detect_black_candidates(frame, width, height, field_lab=None,
 
     field_blobs = collect_blobs(
         frame, field_lab, field_pixels_min, width, height, merge=False)
-    left, right = select_field_pair(field_blobs)
+    # 黑线支撑需要先拿到全图黑色候选,再把“中间有黑线”作为场地配对的加分项。
+    black_blobs = collect_blobs(
+        frame, black_lab, BLACK_PIXELS_MIN, width, height,
+        ZONE_MIN_FILL_BLACK, max_pixels=BLACK_PIXELS_MAX)
+    left, right = select_field_pair(field_blobs, black_blobs)
     if left is None:
         return []
     field = _union_field_box(left, right)
 
-    margin = int(BLACK_SEARCH_MARGIN_PX)
-    rx0 = max(0, int(field.x()) - margin)
-    ry0 = max(0, int(field.y()) - margin)
-    rx1 = min(width, int(field.x() + field.w()) + margin)
-    ry1 = min(height, int(field.y() + field.h()) + margin)
-    roi = [rx0, ry0, max(1, rx1 - rx0), max(1, ry1 - ry0)]
-    black_blobs = collect_blobs(
-        frame, black_lab, BLACK_PIXELS_MIN, width, height,
-        ZONE_MIN_FILL_BLACK, max_pixels=BLACK_PIXELS_MAX, roi=roi)
     near_blobs = [
         b for b in black_blobs
         if near_red(b, field, BLACK_NEAR_RED_MARGIN)

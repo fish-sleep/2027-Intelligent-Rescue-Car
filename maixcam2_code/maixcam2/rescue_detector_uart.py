@@ -873,16 +873,10 @@ def detect_zone(frame, width, height, tracker, field_color="blue"):
 
     fallback = False
     if black_tracked is None:
-        # 黑线阈值没命中,但场地已经识别到时,用左右场地色块整体中心兜底
-        fallback_box = black.field_center_box(
-            frame, width, height, field_lab, field_pixels_min)
-        if fallback_box is None:
-            return encode_zone_frame(None, width, height)
-        black_tracked = (
-            fallback_box.x(), fallback_box.y(),
-            fallback_box.w(), fallback_box.h(),
-        )
-        fallback = True
+        # 黑线没检出时不要拿场地色块中心伪装成黑线：
+        # 场地中心 y 往往很大,会让 STM32 误判已经到达 y 阈值而提前停车。
+        # 返回空帧,让 STM32 按“没有黑线”走里程计靠近并等待真实黑线。
+        return encode_zone_frame(None, width, height)
 
     bx, by, bw, bh = black_tracked
     center_x = int(round(bx + bw / 2.0))

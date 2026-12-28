@@ -92,7 +92,7 @@ uint8_t CAM_GetColorTargets(CAM_ColorTarget *targets, uint8_t capacity);
 
 /** 通过 USART3 向摄像头发送一段原始 ASCII 命令，不自动添加换行。 */
 HAL_StatusTypeDef CAM_SendCommand(const char *command);
-/** 清空最新视觉帧、解析中的半帧和帧序号，用于预检/复检前丢弃旧串口数据。 */
+/** 清空最新视觉帧、解析中的半帧和帧序号，用于复检前丢弃旧串口数据。 */
 void CAM_ClearFrames(void);
 
 /** 转发 HAL_UARTEx_RxEventCallback，用于处理 DMA 已接收的数据。 */

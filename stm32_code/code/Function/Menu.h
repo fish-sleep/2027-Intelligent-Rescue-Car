@@ -23,6 +23,60 @@ extern "C" {
 /** 任务轮次标志：0 为首轮绿色目标，首次投放动作完成后置 1。 */
 extern volatile uint8_t START_FLAG;
 
+/** 供 USART1 调试/上位机读取的救援状态快照。 */
+typedef struct {
+    uint8_t rescue_state;
+    uint8_t drive_state;
+    uint8_t pose_valid;
+
+    float x_mm;
+    float y_mm;
+    float heading_deg;
+    float yaw_rate_dps;
+
+    uint8_t target_found;
+    int32_t target_type;
+    int32_t target_x;
+    int32_t target_y;
+    int32_t target_distance_mm;
+
+    uint8_t black_found;
+    uint8_t black_fresh;
+    int32_t black_x_raw;
+    float black_x_filtered;
+    int32_t black_y;
+
+    int32_t y_raw;
+    float y_lowpass;
+    float y_output;
+    uint8_t y_confirm;
+
+    uint8_t zone_found;
+    int32_t zone_x;
+    int32_t zone_y;
+
+    uint8_t odom_active;
+    float steer_rpm;
+    float forward_rpm;
+    int16_t left_rpm;
+    int16_t right_rpm;
+
+    uint8_t align_phase;
+    float align_shift_mm;
+
+    int32_t capture_type;
+    uint8_t captured_casualty;
+    uint8_t start_flag;
+    uint8_t delivered_count;
+
+    uint32_t camera_frame_sequence;
+    uint8_t camera_mode;
+    uint8_t drive_fault_flags;
+} Menu_Telemetry;
+
+/** 读取当前救援/视觉/里程计状态，供 USART1 上发。 */
+void MEMU_GetTelemetry(Menu_Telemetry *out);
+
 /** 初始化时调用一次：发送 WULIAO，并进入等待到达中心状态。
  * 成功后由 main.c 下发前往中心的运动命令；发送失败返回 HAL_ERROR。
  */

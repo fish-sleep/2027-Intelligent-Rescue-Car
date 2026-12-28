@@ -492,7 +492,7 @@ flowchart TD
   S1 --> T["发送 CHANGDI，切场地模式，摄像头 70°<br/>等待黑线数据（最长500ms）"]
   T --> T1["有黑线：FIELD_APPROACH 远距离单一视觉差速<br/>到 y≥160 停车"]
   T --> T2["无黑线：里程计靠近选中投放区前方<br/>途中/到达后收到黑线 → 切视觉引导"]
-  T1 --> U["ALIGN_X：y≥150停车→摆正-90°→测黑线x<br/>左偏转180°、右偏转0°→按偏差×0.5mm/px直行<br/>→转回-90°再测，直到|x-320|≤20px"]
+  T1 --> U["ALIGN_X：y≥200停车→摆正-90°→测黑线x<br/>左偏转180°、右偏转0°→按偏差×比例直行<br/>→转回-90°再测，直到|x-320|≤20px"]
   T2 --> U
   U --> W["归中后绿/黑：转到0°→直行120→转回-90°→直行100<br/>橙：转到180°→直行120→转回-90°→直行100<br/>→抬推台→推进80→开爪→后退/合爪/后退200"]
   W --> X["按类别校准里程计到区域1/区域2 坐标"]
@@ -605,10 +605,10 @@ flowchart TD
 flowchart TD
   A0["复检通过：RESCUE_FIELD_TURN_TO_PLACE<br/>用当前全局位姿与选中投放区坐标 atan2 算方位角"] --> A1["Go_mm(0, 方位角) 原地掉头朝向投放区<br/>橙色→区域2(1750,600)，绿/黑→区域1(1450,600)"]
   A1 --> A["发 CHANGDI，切场地模式，摄像头 70°<br/>RESCUE_FIELD_WAIT_BLACK_LINE 最长等500ms"]
-  A --> A2["有黑线：FIELD_APPROACH 远距离单一视觉差速<br/>到 y≥150 停车"]
+  A --> A2["有黑线：FIELD_APPROACH 远距离单一视觉差速<br/>到 y≥200 停车"]
   A --> A3["无黑线：RESCUE_FIELD_ODOM_APPROACH<br/>里程计靠近选中投放区前方 (x=1450/1750, y=800)"]
   A3 --> A4["途中收到黑线：不调用 Drive_Stop<br/>直接启动 Drive_ForwardSteer 接管 → 切视觉"]
-  A2 --> B["远距离视觉到 y≥150 停车"]
+  A2 --> B["远距离视觉 y 低通→每5点去除最大最小取3点均值<br/>连续3帧达到 y≥200 后停车"]
   A4 --> B
   B --> C["RESCUE_FIELD_ALIGN_X：先摆正到-90°<br/>测黑线x；左偏→转180°、右偏→转0°<br/>按偏差×0.5mm/px直行，再转回-90°，重新测<br/>直到|x-320|≤20px"]
   C --> D["归中完成停车后按材料分区投放"]
@@ -617,7 +617,7 @@ flowchart TD
   D2 --> D3["后退150mm → 合爪50° → 后退200mm<br/>校准到区域1/区域2，WULIAO，摄像头70°，推台90°，转向90°回SEARCH"]
 ```
 
-> 复检确认物料后先进入 `RESCUE_FIELD_TURN_TO_PLACE`，原地掉头朝向选中投放区（绿/黑→左侧区域1，橙→右侧区域2）。随后发 `CHANGDI` 切场地模式：先等黑线数据，收到黑线则走单一视觉差速靠近；500ms 内没有黑线则先用里程计靠近投放区前方（选中区域 x、y=800），途中或停车等到黑线后立即切回视觉引导。视觉靠近不再使用串级航向 PID，只用黑线 x 误差直接差速；到 y≥150 后停车并先摆正到 -90°，然后进入黑线归中：测黑线 x 与 320 的偏差；黑线在左→转180°、在右→转0°，按 |偏差|×0.5mm/px 直行横移，再转回 -90° 重新测量，直到 |x-320|≤20px。归中完成后按复检得到的物料类型投放：绿/黑转到0°→直行120mm→转回-90°→直行100mm→抬推台→推进80mm→开爪；橙转到180°→直行120mm→转回-90°→直行100mm→抬推台→推进80mm→开爪；随后后退150mm、合爪50°、后退200mm，校准位姿并回搜索。新 8 字段帧取 `line`/投放区中心，旧版 `(2,x,y,0)` 帧取 t=2 的 x/y；黑线缺失时回退用当前投放区中心。
+> 复检确认物料后先进入 `RESCUE_FIELD_TURN_TO_PLACE`，原地掉头朝向选中投放区（绿/黑→左侧区域1，橙→右侧区域2）。随后发 `CHANGDI` 切场地模式：先等黑线数据，收到黑线则走单一视觉差速靠近；500ms 内没有黑线则先用里程计靠近投放区前方（选中区域 x、y=800），途中或停车等到黑线后立即切回视觉引导。视觉靠近不再使用串级航向 PID，只用黑线 x 误差直接差速；若视觉导航途中黑线丢失超过 500ms，会切入里程计靠近，黑线恢复后再切回视觉；到 y≥200（y 经低通、每 5 点去极值均值且连续多帧确认）后停车并先摆正到 -90°，然后进入黑线归中：测黑线 x 与 320 的偏差；黑线在左→转180°、在右→转0°，按 |偏差|×0.5mm/px 直行横移，再转回 -90° 重新测量，直到 |x-320|≤20px。归中完成后按复检得到的物料类型投放：绿/黑转到0°→直行120mm→转回-90°→直行100mm→抬推台→推进80mm→开爪；橙转到180°→直行120mm→转回-90°→直行100mm→抬推台→推进80mm→开爪；随后后退150mm、合爪50°、后退200mm，校准位姿并回搜索。新 8 字段帧取 `line`/投放区中心，旧版 `(2,x,y,0)` 帧取 t=2 的 x/y；黑线缺失时回退用当前投放区中心。
 
 ### 6.9 蓝色撞开
 
@@ -753,20 +753,22 @@ sequenceDiagram
 | 蓝色 | `MEMU_BLUE_KNOCK_MIN_Y` / `MEMU_BLUE_KNOCK_DEFAULT_MM` | y≥240 / 无测距前进 150mm |
 | 投放 | `MEMU_FIELD_PLACE1_X/Y_MM` | 区域1 校准坐标 (1450,600) |
 | 投放 | `MEMU_FIELD_PLACE2_X/Y_MM` | 区域2 校准坐标 (1750,600) |
-| 投放 | `MEMU_FIELD_CRUISE_RPM` | 场地阶段固定直线速度 100 RPM |
-| 投放 | `MEMU_FIELD_APPROACH_RPM` / `MEMU_FIELD_SLOW_RPM` | 视觉伺服巡航 60 RPM / 末段 20 RPM |
+| 投放 | `MEMU_FIELD_CRUISE_RPM` | 场地阶段固定直线速度 80 RPM |
+| 投放 | `MEMU_FIELD_APPROACH_RPM` | 视觉靠近基准速度 60 RPM |
 | 投放 | `MEMU_FIELD_STEER_GAIN_RPM_PER_PX` / `MEMU_FIELD_STEER_MAX_RPM` | 单一视觉差速增益 0.10 RPM/px，纠偏限幅 ±10 RPM |
 | 投放 | `MEMU_FIELD_BLACK_X_FILTER_ALPHA` | 黑线 x 一阶低通系数 0.35，越小越平滑但滞后越大 |
-| 投放 | `MEMU_FIELD_ALIGN_Y_MIN` | 远距离靠近停车阈值 y≥150，随后进入 ALIGN_X |
+| 投放 | `MEMU_FIELD_ALIGN_Y_MIN` | 远距离靠近停车阈值 y≥200，随后进入 ALIGN_X |
+| 投放 | `MEMU_FIELD_APPROACH_Y_FILTER_ALPHA` | 靠近 y 一阶低通系数 0.35 |
+| 投放 | `MEMU_FIELD_APPROACH_Y_WINDOW_SIZE` | 低通后每 5 个 y 去掉最大/最小，剩余 3 个取均值 |
+| 投放 | `MEMU_FIELD_APPROACH_Y_CONFIRM_FRAMES` | 滤波后 y 连续 3 帧达到阈值才停车 |
 | 投放 | `MEMU_FIELD_ALIGN_TOL_PX` | ALIGN_X 黑线 x 容差 20px |
 | 投放 | `MEMU_FIELD_ALIGN_LEFT_HEADING_DEG` / `RIGHT_HEADING_DEG` | 黑线在左转到180°，在右转到0° |
-| 投放 | `MEMU_FIELD_ALIGN_SHIFT_MM_PER_PX` | 黑线偏差像素→横移距离比例，默认 0.5 mm/px |
+| 投放 | `MEMU_FIELD_ALIGN_SHIFT_MM_PER_PX` | 黑线偏差像素→横移距离比例，当前 1.1 mm/px |
 | 投放 | `MEMU_FIELD_ALIGN_STOP_SETTLE_MS` | 每次回到-90°后等待画面稳定 200ms |
 | 投放 | `MEMU_FIELD_BLACK_WAIT_MS` | 切场地模式后等待黑线数据的宽限时间 500ms |
 | 投放 | `MEMU_FIELD_ODOM_APPROACH_Y_MM` | 无黑线时里程计靠近目标 y=800（x 取选中投放区） |
 | 投放 | `MEMU_FIELD_DELIVER_LEFT_HEADING_DEG` / `RIGHT_HEADING_DEG` | 绿/黑目标 0°，橙目标 180° |
 | 投放 | `MEMU_FIELD_DELIVER_STRAIGHT1_MM` / `STRAIGHT2_MM` / `PUSH_MM` | 第一段直行 120mm / 第二段 100mm / 抬推台后推进 80mm |
-| 投放 | `MEMU_FIELD_RED_Y_MIN` | 投放区到位判据 y≥330 |
 | 投放 | `MEMU_FIELD_BACK_OFF_MM` | 后退 150mm |
 | 投放 | `MEMU_FIELD_RETREAT_MM` | 撤离 200mm |
 | 舵机稳定 | `MEMU_SERVO_SETTLE_MS` | 夹爪/镜头动作等待 500ms（正常流程） |
@@ -807,10 +809,10 @@ PWM 脉宽范围 `500~2500us` 对应 `0~180°`。`servo.c` 还提供 `Servo_Task
 | 目标类型对不上 | 检查模型标签顺序必须为 `ordinary_supply, core_supply, casualty, hazard`；`CLASS_TYPES=(1,3,2,4)` |
 | 测距明显偏大/偏小 | 重新标定 `distance_calibration.json` 的 `a/b`，或修改 `MEMU_CAPTURE_DISTANCE_OFFSET_MM` |
 | 电机只响不转 | 检查电机地址、是否使能、`0x6B` 帧尾、供电与共地 |
-| 行驶距离偏 27% | 确认使用 `DRIVE_WHEEL_TRAVEL_PER_REV_MM=280`，不要按 70mm 轮径直接计算 |
+| 行驶距离偏大/偏小 | 确认使用实测值 `DRIVE_WHEEL_TRAVEL_PER_REV_MM=220`，不要按 70mm 轮径直接计算 |
 | 航向越走越偏 | 检查 `DRIVE_IMU_TO_FIELD_SIGN`、IMU 零点、编码器方向 |
 | 原地转向画弧 | 停车指令已使用最大减速度；检查左右电机方向/编码器符号是否一致 |
-| 投放时冲过投放区 | 调小 `MEMU_FIELD_APPROACH_RPM`，或提前 `MEMU_FIELD_RED_SLOW_Y_MIN` |
+| 视觉靠近提前结束 | 检查 `MEMU_FIELD_ALIGN_Y_MIN`、y 低通/5点滤波参数和黑线数据来源 |
 | 夹取时识别到别的物资 | 抓取期间画面应被 `g_capture_frame_lock` 冻结；抓取前已用近距离孤立度检查，复检失败会执行大开爪/后退/前撞动作组 |
 | 夹爪角度不对/夹不稳 | 修改 `Menu.h` 的 `MEMU_CLAW_*`；确认单舵机连杆方向和 500ms 稳定时间 |
 | 第 3 轮起仍不抓黑色 | 确认已完成至少 2 次投放（`g_delivered_count >= 2`）且黑色目标在副窗口 `X/Y 260~330` 内 |
@@ -844,6 +846,25 @@ PWM 脉宽范围 `500~2500us` 对应 `0~180°`。`servo.c` 还提供 `Servo_Task
 - `maixcam2_code/maixcam2/dist/`、`__pycache__/`、`.vscode/` 为打包/本机缓存，提交前可按需忽略；
 - 修改 CubeMX 生成代码时，只在 `USER CODE BEGIN/END` 区域内添加逻辑，避免重新生成被覆盖；
 - Keil 工程文件 `stm_control.uvoptx`、`stm_control.uvguix.*` 属于本机调试配置，提交前可按需忽略。
+
+---
+
+## 11. 无线串口上位机与状态遥测
+
+- STM32 通过 USART1（PA9/PA10，115200）每 50ms 发送一帧 CSV 遥测；
+- 无线串口模块 TX/RX 与 USART1 交叉连接并共地；
+- 遥测包含救援状态、底盘状态、位姿、航向角速度、视觉目标、黑线 x/y、y 低通/5点滤波输出、轮速、归中阶段、抓取类型等；
+- 上位机程序位于 `tools/upper_computer/host_app.py`，依赖 `pyserial`；
+- 上位机保存 `logs/raw_*.log` 和 `logs/data_*.csv`，CSV 可直接发来分析。
+
+运行：
+
+```powershell
+pip install -r tools/upper_computer/requirements.txt
+python tools/upper_computer/host_app.py
+```
+
+详细接线、字段说明和状态编号见 `tools/upper_computer/README.md`。
 
 ---
 

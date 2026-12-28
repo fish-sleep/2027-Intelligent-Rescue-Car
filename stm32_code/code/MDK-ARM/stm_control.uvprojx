@@ -404,6 +404,11 @@
               <FileType>1</FileType>
               <FilePath>..\Function\Car_drive.c</FilePath>
             </File>
+            <File>
+              <FileName>Telemetry.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Function\Telemetry.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>

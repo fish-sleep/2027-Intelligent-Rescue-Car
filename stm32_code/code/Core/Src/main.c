@@ -35,6 +35,7 @@
 #include "Car_drive.h"
 #include "CAM.h"
 #include "Menu.h"
+#include "Telemetry.h"
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
@@ -76,20 +77,13 @@
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE BEGIN PV */
-/* ---- 串口1 VOFA+ 调试：上传误差、接收PID参数 ---- */
-#define VOFA_RX_BUF_SIZE     32U
-static uint8_t  g_vofa_rx_byte;
-static uint8_t  g_vofa_rx_buf[VOFA_RX_BUF_SIZE];
-static uint8_t  g_vofa_rx_len;
-static uint32_t g_vofa_last_upload_tick;
+/* ---- 串口1：上位机遥测由 Telemetry 模块负责 ---- */
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 /* USER CODE BEGIN PFP */
-static void VOFA_Upload(void);
-static void VOFA_HandleByte(uint8_t byte);
-static uint8_t VOFA_AppendFloat(char *buf, uint8_t pos, float value);
+
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -136,8 +130,8 @@ int main(void)
   MX_TIM3_Init();
   /* USER CODE BEGIN 2 */
 
-//	/* 启动串口1中断接收：接收 VOFA+ 下发的 PID 参数 */
-//	(void)HAL_UART_Receive_IT(&huart1, &g_vofa_rx_byte, 1U);
+	/* USART1 仅用于上位机遥测发送，不启动接收中断。 */
+	Telemetry_Init();
 
 	if (CAM_Init() != HAL_OK)
 	{
@@ -296,12 +290,8 @@ int main(void)
     /* 救援任务：搜索/跟踪/抓取/运送/投放 */
     MEMU_Run();
 
-//    /* 每 20ms 通过串口1上传航向/距离误差给 VOFA+ */
-//    if ((uint32_t)(HAL_GetTick() - g_vofa_last_upload_tick) >= 20U)
-//    {
-//      g_vofa_last_upload_tick = HAL_GetTick();
-//      VOFA_Upload();
-//    }
+    /* 每 50ms 通过 USART1 上传一帧 CSV 遥测，非阻塞发送。 */
+    Telemetry_Task();
 
     HAL_Delay(1);
   }
@@ -354,162 +344,12 @@ void SystemClock_Config(void)
 }
 
 /* USER CODE BEGIN 4 */
-/* ==== 串口1 VOFA+ 通信 ====
- * 上传：FireWater 文本协议 "航向误差,距离误差,航向角,左轮RPM,右轮RPM\\n"
- * 接收：VOFA+ 下发 "kp,kd,dkp\\n"，解析后覆盖航向/距离 PID
- */
-
-/* 把一个 float 以 "xx.xx" 追加到缓冲区，返回新位置 */
-static uint8_t VOFA_AppendFloat(char *buf, uint8_t pos, float value)
-{
-  int32_t scaled;
-  uint32_t ip;
-  uint32_t fp;
-  char digits[12];
-  uint8_t n = 0U;
-  uint8_t i;
-
-  if (value < 0.0f)
-  {
-    buf[pos++] = '-';
-    value = -value;
-  }
-  if (value > 99999.0f)
-  {
-    value = 99999.0f;
-  }
-
-  scaled = (int32_t)(value * 100.0f + 0.5f);
-  ip = (uint32_t)(scaled / 100);
-  fp = (uint32_t)(scaled % 100U);
-
-  if (ip == 0U)
-  {
-    buf[pos++] = '0';
-  }
-  else
-  {
-    while (ip > 0U)
-    {
-      digits[n++] = (char)('0' + (ip % 10U));
-      ip /= 10U;
-    }
-    for (i = n; i > 0U; i--)
-    {
-      buf[pos++] = digits[i - 1U];
-    }
-  }
-
-  buf[pos++] = '.';
-  buf[pos++] = (char)('0' + (fp / 10U));
-  buf[pos++] = (char)('0' + (fp % 10U));
-  return pos;
-}
-
-/* FireWater 文本格式上传：航向误差,距离误差,航向角,左轮RPM,右轮RPM */
-static void VOFA_Upload(void)
-{
-  char buf[96];
-  uint8_t len = 0U;
-
-  len = VOFA_AppendFloat(buf, len, Drive_GetHeadingErrorDeg());
-  buf[len++] = ',';
-  len = VOFA_AppendFloat(buf, len, Drive_GetDistanceErrorMm());
-  buf[len++] = ',';
-  len = VOFA_AppendFloat(buf, len, Drive_GetPose().heading_deg);
-  buf[len++] = ',';
-  len = VOFA_AppendFloat(buf, len, (float)g_drive_last_left_rpm);
-  buf[len++] = ',';
-  len = VOFA_AppendFloat(buf, len, (float)g_drive_last_right_rpm);
-  buf[len++] = '\n';
-
-  (void)HAL_UART_Transmit(&huart1, (uint8_t *)buf, len, 20U);
-}
-
-/* 解析 "a,b,c" 形式的浮点数，返回成功个数 */
-static uint8_t VOFA_ParseFloats(const char *str, float *out, uint8_t max_count)
-{
-  uint8_t count = 0U;
-  const char *p = str;
-
-  while ((*p != '\0') && (count < max_count))
-  {
-    float value = 0.0f;
-    float scale = 0.1f;
-    uint8_t negative = 0U;
-    uint8_t has_digit = 0U;
-
-    while ((*p == ',') || (*p == ' ') || (*p == '\t') || (*p == '\r'))
-    {
-      p++;
-    }
-    if (*p == '-') { negative = 1U; p++; }
-    while ((*p >= '0') && (*p <= '9'))
-    {
-      value = value * 10.0f + (float)(*p - '0');
-      p++;
-      has_digit = 1U;
-    }
-    if (*p == '.')
-    {
-      p++;
-      while ((*p >= '0') && (*p <= '9'))
-      {
-        value += (float)(*p - '0') * scale;
-        scale *= 0.1f;
-        p++;
-        has_digit = 1U;
-      }
-    }
-    if (has_digit == 0U) break;
-    out[count++] = (negative != 0U) ? -value : value;
-  }
-  return count;
-}
-
-/* 逐字节接收；收到换行后解析并更新 PID 参数 */
-static void VOFA_HandleByte(uint8_t byte)
-{
-  if ((byte == '\n') || (byte == '\r'))
-  {
-    if (g_vofa_rx_len > 0U)
-    {
-      float values[3];
-      uint8_t count;
-
-      g_vofa_rx_buf[g_vofa_rx_len] = '\0';
-      count = VOFA_ParseFloats((const char *)g_vofa_rx_buf, values, 3U);
-      if (count >= 3U)
-      {
-        Drive_SetPidGains(values[0], values[1], values[2]);
-      }
-      else if (count == 2U)
-      {
-        Drive_SetPidGains(values[0], values[1], Drive_GetDistanceKp());
-      }
-      else if (count == 1U)
-      {
-        Drive_SetPidGains(values[0], Drive_GetHeadingKd(), Drive_GetDistanceKp());
-      }
-      g_vofa_rx_len = 0U;
-    }
-  }
-  else if (g_vofa_rx_len < (VOFA_RX_BUF_SIZE - 1U))
-  {
-    g_vofa_rx_buf[g_vofa_rx_len++] = byte;
-  }
-}
+/* 串口1遥测由 Telemetry.c 负责；VOFA PID 参数下发已移除。 */
 
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 {
   CYZ_UART_RxCpltCallback(huart);
   Drive_UART_RxCpltCallback(huart);
-
-  if (huart == &huart1)
-  {
-    VOFA_HandleByte(g_vofa_rx_byte);
-    (void)HAL_UART_Receive_IT(&huart1, &g_vofa_rx_byte, 1U);
-  }
 }
 
 void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)

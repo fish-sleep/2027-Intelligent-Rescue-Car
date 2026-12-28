@@ -3,7 +3,7 @@
 <title>Static Call Graph - [stm_control\stm_control.axf]</title></head>
 <body><HR>
 <H1>Static Call Graph for image stm_control\stm_control.axf</H1><HR>
-<BR><P>#&#060CALLGRAPH&#062# ARM Linker, 6220000: Last Updated: Mon Dec 28 19:48:17 2026
+<BR><P>#&#060CALLGRAPH&#062# ARM Linker, 6220000: Last Updated: Mon Dec 28 21:43:12 2026
 <BR><P>
 <H3>Maximum Stack Usage =        444 bytes + Unknown(Cycles, Untraceable Function Pointers)</H3><H3>
 Call chain for Maximum Stack Depth:</H3>
@@ -820,13 +820,13 @@ Global Symbols
 <P><STRONG><a name="[7e]"></a>HAL_DMA_IRQHandler</STRONG> (Thumb, 452 bytes, Stack size 24 bytes, stm32f4xx_hal_dma.o(.text.HAL_DMA_IRQHandler))
 <BR><BR>[Stack]<UL><LI>Max Depth = 24<LI>Call Chain = HAL_DMA_IRQHandler
 </UL>
-<BR>[Called By]<UL><LI><a href="#[15]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;DMA1_Stream0_IRQHandler
-<LI><a href="#[39]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;DMA1_Stream7_IRQHandler
+<BR>[Called By]<UL><LI><a href="#[39]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;DMA1_Stream7_IRQHandler
 <LI><a href="#[1b]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;DMA1_Stream6_IRQHandler
 <LI><a href="#[1a]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;DMA1_Stream5_IRQHandler
 <LI><a href="#[19]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;DMA1_Stream4_IRQHandler
 <LI><a href="#[17]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;DMA1_Stream2_IRQHandler
 <LI><a href="#[16]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;DMA1_Stream1_IRQHandler
+<LI><a href="#[15]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;DMA1_Stream0_IRQHandler
 </UL>
 
 <P><STRONG><a name="[99]"></a>HAL_DMA_Init</STRONG> (Thumb, 354 bytes, Stack size 24 bytes, stm32f4xx_hal_dma.o(.text.HAL_DMA_Init))
@@ -889,8 +889,8 @@ Global Symbols
 <LI><a href="#[8d]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Drive_Stop
 <LI><a href="#[c2]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_BlacklistAdd
 <LI><a href="#[d1]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_StartCapture
-<LI><a href="#[bb]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_FindSecondaryTarget
 <LI><a href="#[c3]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_BlacklistHit
+<LI><a href="#[bb]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_FindSecondaryTarget
 <LI><a href="#[98]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;HAL_DMA_Abort
 </UL>
 
@@ -1182,7 +1182,7 @@ Global Symbols
 </UL>
 <BR>[Address Reference Count : 1]<UL><LI> startup_stm32f407xx.o(RESET)
 </UL>
-<P><STRONG><a name="[c4]"></a>MEMU_Init</STRONG> (Thumb, 256 bytes, Stack size 16 bytes, menu.o(.text.MEMU_Init))
+<P><STRONG><a name="[c4]"></a>MEMU_Init</STRONG> (Thumb, 260 bytes, Stack size 16 bytes, menu.o(.text.MEMU_Init))
 <BR><BR>[Stack]<UL><LI>Max Depth = 160<LI>Call Chain = MEMU_Init &rArr; Drive_Stop &rArr; drive_send_speed_pair &rArr; HAL_UART_Transmit
 </UL>
 <BR>[Calls]<UL><LI><a href="#[c6]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;CAM_SetReceiveMode
@@ -1193,7 +1193,7 @@ Global Symbols
 <BR>[Called By]<UL><LI><a href="#[5b]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;main
 </UL>
 
-<P><STRONG><a name="[c7]"></a>MEMU_Run</STRONG> (Thumb, 9844 bytes, Stack size 192 bytes, menu.o(.text.MEMU_Run))
+<P><STRONG><a name="[c7]"></a>MEMU_Run</STRONG> (Thumb, 10376 bytes, Stack size 192 bytes, menu.o(.text.MEMU_Run))
 <BR><BR>[Stack]<UL><LI>Max Depth = 444<LI>Call Chain = MEMU_Run &rArr; MEMU_AdjustSecondaryTargetGroup &rArr; MEMU_MoveBackward &rArr; Drive_GoTo_Angle &rArr; __hardfp_sinf &rArr; __mathlib_rredf2
 </UL>
 <BR>[Calls]<UL><LI><a href="#[8b]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Drive_SpinContinuous
@@ -1219,13 +1219,13 @@ Global Symbols
 <LI><a href="#[c2]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_BlacklistAdd
 <LI><a href="#[d1]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_StartCapture
 <LI><a href="#[d0]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_TargetNearIsolated
+<LI><a href="#[bf]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_AverageTrimmedDistance
+<LI><a href="#[c3]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_BlacklistHit
 <LI><a href="#[ba]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_AdjustSecondaryTargetGroup
 <LI><a href="#[c1]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_BeginDistanceSampling
 <LI><a href="#[bb]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_FindSecondaryTarget
-<LI><a href="#[bf]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_AverageTrimmedDistance
 <LI><a href="#[cd]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_FindSampleTarget
 <LI><a href="#[bd]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_MoveBackward
-<LI><a href="#[c3]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_BlacklistHit
 <LI><a href="#[cf]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_ResetFieldVision
 <LI><a href="#[92]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;__hardfp_atan2f
 </UL>
@@ -1548,17 +1548,8 @@ Global Symbols
 <H3>
 Local Symbols
 </H3>
-<P><STRONG><a name="[cf]"></a>MEMU_ResetFieldVision</STRONG> (Thumb, 62 bytes, Stack size 0 bytes, menu.o(.text.MEMU_ResetFieldVision))
+<P><STRONG><a name="[cf]"></a>MEMU_ResetFieldVision</STRONG> (Thumb, 68 bytes, Stack size 0 bytes, menu.o(.text.MEMU_ResetFieldVision))
 <BR><BR>[Called By]<UL><LI><a href="#[c7]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_Run
-</UL>
-
-<P><STRONG><a name="[c3]"></a>MEMU_BlacklistHit</STRONG> (Thumb, 288 bytes, Stack size 8 bytes, menu.o(.text.MEMU_BlacklistHit))
-<BR><BR>[Stack]<UL><LI>Max Depth = 8<LI>Call Chain = MEMU_BlacklistHit
-</UL>
-<BR>[Calls]<UL><LI><a href="#[88]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;HAL_GetTick
-</UL>
-<BR>[Called By]<UL><LI><a href="#[c7]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_Run
-<LI><a href="#[bb]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_FindSecondaryTarget
 </UL>
 
 <P><STRONG><a name="[bd]"></a>MEMU_MoveBackward</STRONG> (Thumb, 92 bytes, Stack size 48 bytes, menu.o(.text.MEMU_MoveBackward))
@@ -1579,14 +1570,6 @@ Local Symbols
 <BR>[Called By]<UL><LI><a href="#[c7]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_Run
 </UL>
 
-<P><STRONG><a name="[bf]"></a>MEMU_AverageTrimmedDistance</STRONG> (Thumb, 316 bytes, Stack size 40 bytes, menu.o(.text.MEMU_AverageTrimmedDistance))
-<BR><BR>[Stack]<UL><LI>Max Depth = 40<LI>Call Chain = MEMU_AverageTrimmedDistance
-</UL>
-<BR>[Calls]<UL><LI><a href="#[c0]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;__aeabi_memcpy4
-</UL>
-<BR>[Called By]<UL><LI><a href="#[c7]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_Run
-</UL>
-
 <P><STRONG><a name="[bb]"></a>MEMU_FindSecondaryTarget</STRONG> (Thumb, 2872 bytes, Stack size 88 bytes, menu.o(.text.MEMU_FindSecondaryTarget))
 <BR><BR>[Stack]<UL><LI>Max Depth = 96<LI>Call Chain = MEMU_FindSecondaryTarget &rArr; MEMU_BlacklistHit
 </UL>
@@ -1597,7 +1580,7 @@ Local Symbols
 <LI><a href="#[ba]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_AdjustSecondaryTargetGroup
 </UL>
 
-<P><STRONG><a name="[c1]"></a>MEMU_BeginDistanceSampling</STRONG> (Thumb, 74 bytes, Stack size 8 bytes, menu.o(.text.MEMU_BeginDistanceSampling))
+<P><STRONG><a name="[c1]"></a>MEMU_BeginDistanceSampling</STRONG> (Thumb, 72 bytes, Stack size 8 bytes, menu.o(.text.MEMU_BeginDistanceSampling))
 <BR><BR>[Stack]<UL><LI>Max Depth = 152<LI>Call Chain = MEMU_BeginDistanceSampling &rArr; Drive_Stop &rArr; drive_send_speed_pair &rArr; HAL_UART_Transmit
 </UL>
 <BR>[Calls]<UL><LI><a href="#[8d]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Drive_Stop
@@ -1605,7 +1588,7 @@ Local Symbols
 <BR>[Called By]<UL><LI><a href="#[c7]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_Run
 </UL>
 
-<P><STRONG><a name="[ba]"></a>MEMU_AdjustSecondaryTargetGroup</STRONG> (Thumb, 860 bytes, Stack size 80 bytes, menu.o(.text.MEMU_AdjustSecondaryTargetGroup))
+<P><STRONG><a name="[ba]"></a>MEMU_AdjustSecondaryTargetGroup</STRONG> (Thumb, 856 bytes, Stack size 80 bytes, menu.o(.text.MEMU_AdjustSecondaryTargetGroup))
 <BR><BR>[Stack]<UL><LI>Max Depth = 252<LI>Call Chain = MEMU_AdjustSecondaryTargetGroup &rArr; MEMU_MoveBackward &rArr; Drive_GoTo_Angle &rArr; __hardfp_sinf &rArr; __mathlib_rredf2
 </UL>
 <BR>[Calls]<UL><LI><a href="#[97]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Go_mm
@@ -1614,6 +1597,23 @@ Local Symbols
 <LI><a href="#[8d]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Drive_Stop
 <LI><a href="#[bb]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_FindSecondaryTarget
 <LI><a href="#[bd]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_MoveBackward
+</UL>
+<BR>[Called By]<UL><LI><a href="#[c7]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_Run
+</UL>
+
+<P><STRONG><a name="[c3]"></a>MEMU_BlacklistHit</STRONG> (Thumb, 288 bytes, Stack size 8 bytes, menu.o(.text.MEMU_BlacklistHit))
+<BR><BR>[Stack]<UL><LI>Max Depth = 8<LI>Call Chain = MEMU_BlacklistHit
+</UL>
+<BR>[Calls]<UL><LI><a href="#[88]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;HAL_GetTick
+</UL>
+<BR>[Called By]<UL><LI><a href="#[c7]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_Run
+<LI><a href="#[bb]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_FindSecondaryTarget
+</UL>
+
+<P><STRONG><a name="[bf]"></a>MEMU_AverageTrimmedDistance</STRONG> (Thumb, 316 bytes, Stack size 40 bytes, menu.o(.text.MEMU_AverageTrimmedDistance))
+<BR><BR>[Stack]<UL><LI>Max Depth = 40<LI>Call Chain = MEMU_AverageTrimmedDistance
+</UL>
+<BR>[Calls]<UL><LI><a href="#[c0]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;__aeabi_memcpy4
 </UL>
 <BR>[Called By]<UL><LI><a href="#[c7]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_Run
 </UL>
@@ -1641,7 +1641,7 @@ Local Symbols
 <BR>[Called By]<UL><LI><a href="#[c7]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;MEMU_Run
 </UL>
 
-<P><STRONG><a name="[be]"></a>MEMU_AdjustToGreenTarget</STRONG> (Thumb, 424 bytes, Stack size 16 bytes, menu.o(.text.MEMU_AdjustToGreenTarget))
+<P><STRONG><a name="[be]"></a>MEMU_AdjustToGreenTarget</STRONG> (Thumb, 420 bytes, Stack size 16 bytes, menu.o(.text.MEMU_AdjustToGreenTarget))
 <BR><BR>[Stack]<UL><LI>Max Depth = 160<LI>Call Chain = MEMU_AdjustToGreenTarget &rArr; Drive_Stop &rArr; drive_send_speed_pair &rArr; HAL_UART_Transmit
 </UL>
 <BR>[Calls]<UL><LI><a href="#[97]">&gt;&gt;</a>&nbsp;&nbsp;&nbsp;Go_mm

@@ -1,16 +1,13 @@
-"""黑色色块识别 demo(独立脚本,MaixVision 里直接打开本文件运行)。
+"""黑色分界线识别 demo(独立脚本,MaixVision 里直接打开本文件运行)。
 
-用途:现场验证 config.BLACK_LAB 是否稳定。屏幕上实时显示:
-    红框   = 红垫原始候选(只用于判断"黑线在不在垫子上")
-    白框   = 黑色原始候选
-    绿粗框 = 经过空间 + 时间滤波后,最终认下的黑块
-
-检测流程和主程序模式 2 的候选检测一致:
-    find_blobs(BLACK_LAB)
+用途:现场验证新版黑线候选。检测链路与主程序模式 2 一致:
+    find_blobs(BLACK_LAB / BLACK_LAB_BLUE)
     -> 空间滤波:面积、最小尺寸、填充率、超大框
-    -> 若画面里有红块,只保留红块附近(外扩 15%)的黑块
-    -> 独立脚本时间滤波:连续 N 帧确认、丢失保持、位置平滑、跳变重置
-    主程序模式 2 改用全图候选 + alpha-beta 跟踪。
+    -> 场地色成对选择 + 黑线支撑评分
+    -> 黑线候选必须位于左右场地缺口内,且左右有场地色
+    -> 全图候选 + 软 ROI 选择
+    -> alpha-beta 位置/速度跟踪
+    -> 黑线丢失时用场地中心兜底(橙色框提示)
 
 不需要模型、不碰串口、不控制补光灯,可以单独运行。
 """
@@ -53,16 +50,13 @@ RED_PIXELS_MIN = _cfg("RED_PIXELS_MIN", 300)
 
 ZONE_MIN_FILL = _cfg("ZONE_MIN_FILL", 0.30)
 ZONE_MIN_FILL_BLACK = _cfg("ZONE_MIN_FILL_BLACK", 0.05)
-ZONE_MIN_HITS = _cfg("ZONE_MIN_HITS", 1)
-ZONE_HOLD_MS = _cfg("ZONE_HOLD_MS", 0)
-ZONE_SMOOTH = _cfg("ZONE_SMOOTH", 0.9)
-ZONE_MAX_JUMP_PX = _cfg("ZONE_MAX_JUMP_PX", 0)
 # 模式 2 黑色中心跟踪(alpha-beta + 软 ROI 候选筛选)
 BLACK_TRACK_ALPHA = _cfg("BLACK_TRACK_ALPHA", 0.75)
 BLACK_TRACK_BETA = _cfg("BLACK_TRACK_BETA", 0.30)
 BLACK_TRACK_GATE_BASE_PX = _cfg("BLACK_TRACK_GATE_BASE_PX", 90)
 BLACK_TRACK_GATE_SPEED_GAIN = _cfg("BLACK_TRACK_GATE_SPEED_GAIN", 2.0)
 BLACK_TRACK_MAX_DT_S = _cfg("BLACK_TRACK_MAX_DT_S", 0.2)
+BLACK_TRACK_SIZE_ALPHA = _cfg("BLACK_TRACK_SIZE_ALPHA", 0.25)
 # =================================================================
 
 
@@ -181,6 +175,22 @@ def select_field_pair(field_blobs, black_blobs=None):
     if best is not None:
         return best
     return max(field_blobs, key=lambda b: b.pixels()), None
+
+
+def field_sides_by_black(frame, width, height, field_lab, field_pixels_min,
+                         black_x):
+    """按黑色中心 x 把当前场地色块分成左右两个场地。"""
+    field_blobs = collect_blobs(
+        frame, field_lab, field_pixels_min, width, height, merge=False)
+    left = right = None
+    for blob in field_blobs:
+        if blob.cxf() < float(black_x):
+            if left is None or blob.pixels() > left.pixels():
+                left = blob
+        else:
+            if right is None or blob.pixels() > right.pixels():
+                right = blob
+    return left, right
 
 
 def near_red(blob, red, margin):
@@ -373,12 +383,15 @@ def field_center_box(frame, width, height, field_lab, field_pixels_min):
 
 
 def detect_black_candidates(frame, width, height, field_lab=None,
-                            field_pixels_min=None, black_lab=None):
+                            field_pixels_min=None, black_lab=None,
+                            with_sides=False):
     """返回当前帧所有通过场地/黑线约束的黑色候选。
 
     候选只来自全图检测;紫色边框和黑线粘连且没有直接候选时,再按行拆出
     中间黑条作为候选。真实黑线是否选用由跟踪器结合预测位置决定。
     black_lab 可按场地颜色传入(红/蓝使用不同黑线阈值),默认用 BLACK_LAB。
+    with_sides=True 时同时返回 (candidates, left_field, right_field)，
+    仅供模式 2 画 11/12 框，不代表串口会发送 11/12。
     """
     if field_lab is None:
         field_lab = RED_LAB
@@ -395,7 +408,7 @@ def detect_black_candidates(frame, width, height, field_lab=None,
         ZONE_MIN_FILL_BLACK, max_pixels=BLACK_PIXELS_MAX)
     left, right = select_field_pair(field_blobs, black_blobs)
     if left is None:
-        return []
+        return ([], None, None) if with_sides else []
     field = _union_field_box(left, right)
 
     near_blobs = [
@@ -407,15 +420,16 @@ def detect_black_candidates(frame, width, height, field_lab=None,
         if field_on_both_sides(frame, b, field_lab, width, height)
     ]
     if candidates:
-        return candidates
+        return (candidates, left, right) if with_sides else candidates
 
     for blob in sorted(near_blobs, key=lambda b: b.pixels(), reverse=True):
         scanned = _scan_middle_strip(
             frame, blob, field_lab, width, height, black_lab=black_lab,
             field_pair=(left, right))
         if scanned is not None:
-            return [scanned]
-    return []
+            result = [scanned]
+            return (result, left, right) if with_sides else result
+    return ([], left, right) if with_sides else []
 
 
 def choose_black_candidate(candidates, predicted=None, movement_px=0.0):
@@ -444,11 +458,13 @@ class AlphaBetaTracker:
         self.alpha = float(BLACK_TRACK_ALPHA)
         self.beta = float(BLACK_TRACK_BETA)
         self.max_dt = float(BLACK_TRACK_MAX_DT_S)
+        self.size_alpha = float(BLACK_TRACK_SIZE_ALPHA)
         self.reset()
 
     def reset(self):
         self.initialized = False
         self.x = self.y = 0.0
+        self.w = self.h = 0.0
         self.vx = self.vy = 0.0
         self.last_t = 0.0
 
@@ -478,6 +494,7 @@ class AlphaBetaTracker:
         if not self.initialized:
             self.initialized = True
             self.x, self.y = mx, my
+            self.w, self.h = bw, bh
             self.vx = self.vy = 0.0
             self.last_t = now
             return (int(round(mx - bw / 2.0)), int(round(my - bh / 2.0)),
@@ -485,8 +502,9 @@ class AlphaBetaTracker:
 
         dt = now - self.last_t
         if dt <= 0.0 or dt > self.max_dt:
-            # 超时/异常帧间隔:不拿旧速度外推,直接用当前测量重新开始
+            # 超时/异常帧间隔:不拿旧速度/旧尺寸外推,直接用当前测量重新开始
             self.x, self.y = mx, my
+            self.w, self.h = bw, bh
             self.vx = self.vy = 0.0
             self.last_t = now
             return (int(round(mx - bw / 2.0)), int(round(my - bh / 2.0)),
@@ -500,192 +518,22 @@ class AlphaBetaTracker:
         self.y = pred_y + self.alpha * residual_y
         self.vx += self.beta * residual_x / dt
         self.vy += self.beta * residual_y / dt
+        # 宽高单独做 EMA,避免候选从细黑线变成粘连大黑块时框突然涨缩。
+        self.w += (bw - self.w) * self.size_alpha
+        self.h += (bh - self.h) * self.size_alpha
         self.last_t = now
-        return (int(round(self.x - bw / 2.0)), int(round(self.y - bh / 2.0)),
-                int(bw), int(bh))
+        return (int(round(self.x - self.w / 2.0)),
+                int(round(self.y - self.h / 2.0)),
+                max(1, int(round(self.w))), max(1, int(round(self.h))))
 
 
-class BlackFilter:
-    """时间滤波:连续命中确认 + 短暂丢失保持 + 位置平滑 + 跳变重置。"""
-
-    def __init__(self):
-        self.x = self.y = self.w = self.h = 0.0
-        self.hit = 0
-        self.last_t = 0.0
-
-    def reset(self):
-        self.hit = 0
-
-    def has(self):
-        return self.hit > 0
-
-    def update(self, blob, now):
-        """blob 为 None 表示本帧没找到;返回 (x, y, w, h) 或 None。"""
-        if blob is None:
-            if self.hit > 0 and (now - self.last_t) * 1000.0 <= ZONE_HOLD_MS:
-                return (int(self.x), int(self.y), int(self.w), int(self.h))
-            self.reset()
-            return None
-
-        bx, by, bw, bh = blob.x(), blob.y(), blob.w(), blob.h()
-        if self.hit > 0:
-            cx, cy = bx + bw / 2.0, by + bh / 2.0
-            px, py = self.x + self.w / 2.0, self.y + self.h / 2.0
-            if (ZONE_MAX_JUMP_PX > 0
-                    and abs(cx - px) + abs(cy - py) > ZONE_MAX_JUMP_PX):
-                self.reset()  # 跳变:当成新目标重新计数
-
-        if self.hit == 0:
-            self.x, self.y = float(bx), float(by)
-            self.w, self.h = float(bw), float(bh)
-            self.hit = 1
-            self.last_t = now
-            if ZONE_MIN_HITS <= 1:
-                return (int(bx), int(by), int(bw), int(bh))  # 首帧直接输出
-            return None  # 第 1 帧只记账,不输出
-
-        self.hit += 1
-        self.last_t = now
-        a = ZONE_SMOOTH
-        self.x += (bx - self.x) * a
-        self.y += (by - self.y) * a
-        self.w += (bw - self.w) * a
-        self.h += (bh - self.h) * a
-        if self.hit < ZONE_MIN_HITS:
-            return None
-        return (int(self.x), int(self.y), int(self.w), int(self.h))
 
 
-class ZoneFilter:
-    """多颜色投放区时间滤波:在 BlackFilter 思路上增加类别跟踪。
-
-    投放区未来可能有多种颜色(目前红色),每种颜色一个 class_id;
-    candidates=[(class_id, x, y, w, h, pixels)],返回 (class_id, x, y, w, h) 或 None。
-    规则:连续 ZONE_MIN_HITS 帧才输出、丢失 ZONE_HOLD_MS 内保持、EMA 平滑、
-    类别变化或位置跳变超过 ZONE_MAX_JUMP_PX 则重新计数。
-    """
-
-    def __init__(self):
-        self.cls = None
-        self.x = self.y = self.w = self.h = 0.0
-        self.hit = 0
-        self.last_t = 0.0
-
-    def reset(self):
-        self.cls = None
-        self.hit = 0
-
-    def update(self, candidates, now):
-        """candidates=[(class_id,x,y,w,h,pixels)];返回 (class_id,x,y,w,h) 或 None。"""
-        best = max(candidates, key=lambda c: c[5]) if candidates else None
-        if best is None:
-            # 短暂丢失:保持上次结果一小段时间,避免目标闪烁
-            if (self.cls is not None
-                    and (now - self.last_t) * 1000.0 <= ZONE_HOLD_MS):
-                return (self.cls, int(self.x), int(self.y), int(self.w), int(self.h))
-            self.reset()
-            return None
-
-        cid, bx, by, bw, bh, _pixels = best
-        if self.cls is not None:
-            cx, cy = bx + bw / 2.0, by + bh / 2.0
-            px, py = self.x + self.w / 2.0, self.y + self.h / 2.0
-            # 类别变了或位置跳太远:当成新目标,重新计数
-            if (cid != self.cls or (ZONE_MAX_JUMP_PX > 0
-                    and abs(cx - px) + abs(cy - py) > ZONE_MAX_JUMP_PX)):
-                self.reset()
-
-        if self.cls is None:
-            self.cls = cid
-            self.x, self.y = float(bx), float(by)
-            self.w, self.h = float(bw), float(bh)
-            self.hit = 1
-            self.last_t = now
-            if ZONE_MIN_HITS <= 1:
-                return (cid, int(bx), int(by), int(bw), int(bh))
-            return None  # 第 1 帧只记账,不输出
-
-        self.hit += 1
-        self.last_t = now
-        a = ZONE_SMOOTH  # 0=完全不跟随,1=完全跟随
-        self.x += (bx - self.x) * a
-        self.y += (by - self.y) * a
-        self.w += (bw - self.w) * a
-        self.h += (bh - self.h) * a
-        if self.hit < ZONE_MIN_HITS:
-            return None
-        return (self.cls, int(self.x), int(self.y), int(self.w), int(self.h))
 
 
-def detect_black(frame, width, height, black_filter, now=None,
-                 field_lab=None, field_pixels_min=None):
-    """找场地色块(用于门限)和黑色,画框并返回滤波后的黑块 (x,y,w,h) 或 None。
-
-    field_lab 默认红色,模式 2 切到蓝色场地时由调用方传入 BLUE_LAB。
-    """
-    if now is None:
-        now = time.monotonic()
-    if field_lab is None:
-        field_lab = RED_LAB
-    if field_pixels_min is None:
-        field_pixels_min = RED_PIXELS_MIN
-
-    field_blobs = collect_blobs(frame, field_lab, field_pixels_min, width, height)
-    field = max(field_blobs, key=lambda b: b.pixels()) if field_blobs else None
-
-    black_blobs = collect_blobs(frame, BLACK_LAB, BLACK_PIXELS_MIN, width, height,
-                                ZONE_MIN_FILL_BLACK, max_pixels=BLACK_PIXELS_MAX)
-    near_red_blobs = []
-    if field is None:
-        # 没有场地色块就不认黑:只识别"场地色块内"的黑色
-        black_blobs = []
-    else:
-        near_red_blobs = [
-            b for b in black_blobs
-            if near_red(b, field, BLACK_NEAR_RED_MARGIN)
-        ]
-        black_blobs = [
-            b for b in near_red_blobs
-            if field_on_both_sides(frame, b, field_lab, width, height)
-        ]
-
-    # ---- 画原始候选(调试用,默认关闭,只留最终绿框)----
-    if SHOW_RAW_CANDIDATES:
-        if field is not None:
-            frame.draw_rect(field.x(), field.y(), field.w(), field.h(),
-                            color=image.Color.from_rgb(255, 0, 0), thickness=2)
-            frame.draw_string(field.x(), max(0, field.y() - 18),
-                              "FIELD {}px".format(field.pixels()),
-                              color=image.Color.from_rgb(255, 80, 80))
-        for blob in black_blobs:
-            frame.draw_rect(blob.x(), blob.y(), blob.w(), blob.h(),
-                            color=image.Color.from_rgb(255, 255, 255), thickness=2)
-
-    black = max(black_blobs, key=lambda b: b.pixels()) if black_blobs else None
-    if black is None and near_red_blobs:
-        # 紫色边框与黑线粘连时,直接框外可能没有两侧红色;按行拆中间条带。
-        for blob in sorted(near_red_blobs, key=lambda b: b.pixels(), reverse=True):
-            scanned = _scan_middle_strip(frame, blob, field_lab, width, height)
-            if scanned is not None:
-                black = scanned
-                break
-    tracked = black_filter.update(black, now)
-
-    # ---- 画滤波后的目标 ----
-    if tracked is not None:
-        tx, ty, tw, th = tracked
-        frame.draw_rect(tx, ty, tw, th,
-                        color=image.Color.from_rgb(0, 255, 0), thickness=3)
-        frame.draw_rect(int(tx + tw / 2) - 5, int(ty + th / 2) - 5, 10, 10,
-                        color=image.Color.from_rgb(255, 255, 0), thickness=2)
-    return tracked
 
 
 # ---- 左下角二值化预览:只按 BLACK_LAB 判定,白=黑,黑=其他 ----
-SHOW_RAW_CANDIDATES = 0  # 1=显示红色/白色原始候选框(调试用),0=画面只留最终绿框
-PREVIEW_STRIDE = 16   # 采样间隔:640/16=40 列,480/16=30 行
-PREVIEW_SCALE = 4     # 每个采样格画 4x4 像素:40x30 -> 160x120 小窗
-PREVIEW_MARGIN = 6    # 离画面左下角的边距
 
 _GAMMA_LUT = None
 
@@ -717,57 +565,8 @@ def rgb_to_lab(r, g, b):
     return 116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)
 
 
-def compute_binary_mask(frame, width, height):
-    """按 BLACK_LAB 降采样二值化,返回 (mask_rows, cols, rows)。
-
-    必须在往画面上画任何东西之前调用,否则会把叠加的框也算进阈值判断。
-    """
-    l_min, l_max, a_min, a_max, b_min, b_max = BLACK_LAB
-    cols = width // PREVIEW_STRIDE
-    rows = height // PREVIEW_STRIDE
-    mask_rows = []
-    for row in range(rows):
-        py = row * PREVIEW_STRIDE + PREVIEW_STRIDE // 2
-        line = bytearray(cols)
-        for col in range(cols):
-            px = col * PREVIEW_STRIDE + PREVIEW_STRIDE // 2
-            r, g, b = frame.get_pixel(px, py, True)
-            lab_l, lab_a, lab_b = rgb_to_lab(r, g, b)
-            if (l_min <= lab_l <= l_max and a_min <= lab_a <= a_max
-                    and b_min <= lab_b <= b_max):
-                line[col] = 1
-        mask_rows.append(line)
-    return mask_rows, cols, rows
 
 
-def draw_binary_preview(frame, mask_rows, cols, rows):
-    """在画面左下角画二值化小窗:白色=命中黑色阈值。"""
-    white = image.Color.from_rgb(255, 255, 255)
-    black = image.Color.from_rgb(0, 0, 0)
-    win_w = cols * PREVIEW_SCALE
-    win_h = rows * PREVIEW_SCALE
-    x0 = PREVIEW_MARGIN
-    y0 = frame.height() - win_h - PREVIEW_MARGIN
-
-    frame.draw_rect(x0, y0, win_w, win_h, color=black, thickness=-1)  # 黑底
-    frame.draw_string(x0, max(0, y0 - 16), "BLACK BIN", color=white,
-                      scale=2, thickness=2)
-    for row in range(rows):  # 每行把连续命中合并成一段再画
-        line = mask_rows[row]
-        col = 0
-        while col < cols:
-            if line[col]:
-                start = col
-                while col < cols and line[col]:
-                    col += 1
-                frame.draw_rect(x0 + start * PREVIEW_SCALE,
-                                y0 + row * PREVIEW_SCALE,
-                                (col - start) * PREVIEW_SCALE,
-                                PREVIEW_SCALE,
-                                color=white, thickness=-1)
-            else:
-                col += 1
-    frame.draw_rect(x0, y0, win_w, win_h, color=white, thickness=1)  # 边框
 
 
 def open_display(retries=3, delay=0.5):
@@ -785,52 +584,61 @@ def open_display(retries=3, delay=0.5):
 
 
 def main():
-    """相机预览 + 黑色识别,每秒打印一次结果。"""
+    """独立运行:使用主程序同款新版候选和 alpha-beta 跟踪。"""
     cam = camera.Camera(CAM_W, CAM_H, image.Format.FMT_RGB888)
     screen = open_display()
-    print("屏幕: {}x{}  画面: {}x{}".format(
-        screen.width(), screen.height(), CAM_W, CAM_H))
-    print("BLACK_LAB = {}".format(BLACK_LAB))
-    print("BLACK_PIXELS_MIN = {}  MAX = {}  fill>={:.2f}  hits>={}  hold={}ms  smooth={}".format(
-        BLACK_PIXELS_MIN, BLACK_PIXELS_MAX, ZONE_MIN_FILL, ZONE_MIN_HITS, ZONE_HOLD_MS, ZONE_SMOOTH))
+    field_color = str(_cfg("DEFAULT_FIELD_COLOR", "blue")).lower()
+    if field_color == "blue":
+        field_lab = _cfg("BLUE_LAB", (30, 70, -20, 15, -60, -20))
+        field_pixels_min = _cfg("BLUE_PIXELS_MIN", 300)
+        black_lab = _cfg("BLACK_LAB_BLUE", BLACK_LAB)
+    else:
+        field_lab = RED_LAB
+        field_pixels_min = RED_PIXELS_MIN
+        black_lab = BLACK_LAB
+    print("FIELD={} BLACK_LAB={}".format(field_color.upper(), black_lab))
 
-    black_filter = BlackFilter()
+    tracker = AlphaBetaTracker()
     last_print = 0.0
     yellow = image.Color.from_rgb(255, 255, 0)
-    black_c = image.Color.from_rgb(0, 0, 0)
-    white = image.Color.from_rgb(255, 255, 255)
+    green = image.Color.from_rgb(0, 255, 0)
+    orange = image.Color.from_rgb(255, 180, 0)
 
     while not app.need_exit():
         frame = cam.read()
-        # 先在没有叠加任何东西的原始帧上算二值化掩码
-        mask_data = compute_binary_mask(frame, CAM_W, CAM_H)
-        tracked = detect_black(frame, CAM_W, CAM_H, black_filter)
+        now = time.monotonic()
+        candidates = detect_black_candidates(
+            frame, CAM_W, CAM_H, field_lab=field_lab,
+            field_pixels_min=field_pixels_min, black_lab=black_lab,
+        )
+        predicted = tracker.predict(now)
+        movement_px = tracker.motion_px(now)
+        chosen = choose_black_candidate(candidates, predicted, movement_px)
+        tracked = tracker.update(chosen, now) if chosen is not None else None
+        fallback = False
+        if tracked is None:
+            box = field_center_box(
+                frame, CAM_W, CAM_H, field_lab, field_pixels_min)
+            if box is not None:
+                tracked = (box.x(), box.y(), box.w(), box.h())
+                fallback = True
 
-        # 顶部信息条
-        frame.draw_rect(0, 0, CAM_W, 46, color=black_c, thickness=-1)
         if tracked is not None:
             tx, ty, tw, th = tracked
+            color = orange if fallback else green
+            frame.draw_rect(tx, ty, tw, th, color=color, thickness=3)
+            frame.draw_rect(
+                int(tx + tw / 2) - 5, int(ty + th / 2) - 5,
+                10, 10, color=yellow, thickness=2)
             frame.draw_string(
                 6, 6,
-                "BLACK {}x{}  CENTER ({},{})".format(tw, th, tx + tw // 2, ty + th // 2),
-                color=yellow, scale=2, thickness=2)
-            frame.draw_string(
-                6, 26,
-                "LAB {}  AREA {}~{}px".format(BLACK_LAB, BLACK_PIXELS_MIN, BLACK_PIXELS_MAX),
-                color=white, scale=2, thickness=2)
+                "BLACK {}x{} CENTER ({},{})".format(
+                    tw, th, tx + tw // 2, ty + th // 2),
+                color=color, scale=2, thickness=2)
         else:
             frame.draw_string(6, 6, "NO BLACK", color=yellow, scale=2, thickness=2)
-            frame.draw_string(
-                6, 26,
-                "LAB {}  AREA {}~{}px".format(BLACK_LAB, BLACK_PIXELS_MIN, BLACK_PIXELS_MAX),
-                color=white, scale=2, thickness=2)
-
-        # 左下角二值化预览(只按黑色阈值)
-        draw_binary_preview(frame, *mask_data)
 
         screen.show(frame)
-
-        now = time.monotonic()
         if now - last_print >= 1.0:
             last_print = now
             if tracked is None:

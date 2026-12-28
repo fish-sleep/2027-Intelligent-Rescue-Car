@@ -102,7 +102,7 @@ uart_send("WULIAO");    // 切回物资模式
 (0)\r\n         ← 未识别到黑线
 ```
 
-- 使用与 `black_center.py` 相同的黑线中心逻辑：黑块必须在当前场地色块内，且黑条左右两侧都要有当前场地色
+- 黑块必须在当前场地色块内，且黑条左右两侧都要有当前场地色
 - 只有一块黑线与紫色边框粘连成大黑块时，按行拆出左右都有场地色的中间黑条
 - 当前场地色（红/蓝）只作为黑线两侧的约束，不再计算/发送左右两侧场地色块中心（11/12）
 - 识别不到黑线直接发 `(0)`，不再用场地色块回退补齐左右两侧
@@ -115,9 +115,13 @@ uart_send("WULIAO");    // 切回物资模式
 ```
 maixcam2/
 ├── main.py                  # 程序入口(转调 rescue_detector_uart.main)
-├── rescue_detector_uart.py  # 主程序:模型加载、双模式循环、串口收发
-├── black.py                 # 色块识别模块:空间/时间滤波器 + 黑边完整流程(可独立运行调试)
-├── black_center.py          # 独立黑条中心检测:只找红场里的黑色分界线并发 (2,x,y,0)
+├── rescue_detector_uart.py  # 主程序调度:串口、模式切换、相机主循环
+├── yolo_detector.py         # YOLO11 原始解码、NMS、模型标签校验
+├── vision_filters.py        # 目标锁 + 场地强证据记忆
+├── field_utils.py           # 场地阈值、场地框采样、目标是否在场地内判断
+├── target_mode.py           # 模式 1 目标检测与绘制
+├── zone_mode.py             # 模式 2 黑线中心检测
+├── black.py                 # 黑线识别模块:场地配对/黑线候选/alpha-beta 跟踪(可独立运行调试)
 ├── protocol.py              # ASCII 协议编解码 + 命令解析(WULIAO/CHANGDI/RED/BLUE)
 ├── config.py                # 全部可调参数(模型路径、串口、LAB 阈值、滤波参数)
 ├── distance.py              # 测距估计器 d = a/h + b
@@ -134,11 +138,14 @@ maixcam2/
 
 ```
 每帧(模式 2):
-  black.collect_blobs()     先找当前场地色(红/蓝)块, 黑线必须在场地色块附近
-  black.detect_black()      黑色分界线: find_blobs(BLACK_LAB) → 空间滤波
-                            → 黑块左右两侧都必须有当前场地色
-                            → 紫边/黑线粘连时按行拆中间黑条
-                            → BlackFilter 时间滤波 → 绿粗框
+  black.collect_blobs()             找当前场地色(红/蓝)块, merge=False
+  black.select_field_pair()         左右场成对选择 + 黑线支撑评分
+  black.detect_black_candidates()   find_blobs(BLACK_LAB / BLACK_LAB_BLUE)
+                                    → 空间滤波 → 场地附近/左右场色约束
+                                    → 紫边/黑线粘连时按行拆中间黑条
+                                    → 返回全部黑色候选
+  black.choose_black_candidate()    用 alpha-beta 预测位置做软 ROI 候选筛选
+  black.AlphaBetaTracker            更新位置/速度并输出黑线中心
   输出: (2,x,y,0);未识别到黑线 → (0)
 ```
 
@@ -199,7 +206,6 @@ maixcam2/
 ### 调试工具（独立运行，互不影响）
 
 - **`black.py`**：现场验证场地色/黑 LAB 阈值与滤波参数，屏幕显示候选框/跟踪框/二值化预览
-- **`black_center.py`**：单独运行只检测红场里的黑色分界线（要求黑条左右都有场地色），屏幕显示黑条中心，UART4 可发 `(2,x,y,0)` / `(0)`，用于比较红色场地与黑色条带方案
 - **`hsv_tuner.py`**：触摸屏拖 6 个滑块调 HSV，自动反算 LAB 六元组，抄回 `config.py`
 - **`capture_dataset.py`**：触摸抓拍高分辨率数据集照片，自动上传训练服务器（失败下次补传）
 

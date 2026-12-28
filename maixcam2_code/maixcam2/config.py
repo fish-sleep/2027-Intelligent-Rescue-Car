@@ -34,7 +34,7 @@ RED_PIXELS_MIN = 300  # 红块至少这么多像素才算数,滤掉噪点
 # 现场实拍(blue_live_0):蓝垫 L 38.5~56.8、a -4.2~6.2、b -40.1~-24.0;
 # 紫色边框 a 偏高;蓝色物料(参考图) L 15~48、b -31~-16。
 # BLUE_LAB 用于模式 2 找场地;ZONE_MAT_BLUE_LAB 是强证据用的严格阈值。
-DEFAULT_FIELD_COLOR = "blue"  # red / blue; 收到 RED/BLUE 后切换
+DEFAULT_FIELD_COLOR = "red"  # red / blue; 收到 RED/BLUE 后切换
 BLUE_LAB = (30, 70, -20, 15, -60, -20)
 BLUE_PIXELS_MIN = 300
 
@@ -67,8 +67,8 @@ BLACK_SUPPORT_WEIGHT = 0.50            # 黑线支撑对场地配对分数的加
 # 注意:没有场地色块时不再认黑(不做面积兜底),只识别"场地框内"的黑色。
 ZONE_PREFER_BLACK = 1  # 同帧场地色/黑都有时:0=优先报场地色(t=1),1=优先报黑(t=2)
 
-# black_center.py / 独立 black.py 的时间滤波参数(主程序模式 2 已改用 alpha-beta)
-ZONE_MIN_FILL = 0.30   # 空间滤波:像素数/外接框面积,低于此值视为散点(场地色块等成片色块)
+# 独立 black.py 的时间滤波参数(主程序模式 2 已改用 alpha-beta)
+ZONE_MIN_FILL = 0.25   # 空间滤波:像素数/外接框面积,低于此值视为散点(右侧红场被遮挡时填充率约0.30)
 ZONE_MIN_FILL_BLACK = 0.05  # 黑线细长/斜置,填充率天然很低(斜线约 0.07),单独放宽
 ZONE_MIN_HITS = 1      # 时间滤波:连续命中多少帧才开始上报(1=首帧立即跟上)
 ZONE_HOLD_MS = 0       # 丢失时保持上次结果的时间;高速运动用 0,避免输出旧坐标
@@ -82,6 +82,7 @@ BLACK_TRACK_BETA = 0.30   # 速度修正系数
 BLACK_TRACK_GATE_BASE_PX = 90  # 软 ROI 基础半径(像素)
 BLACK_TRACK_GATE_SPEED_GAIN = 2.0  # 按速度*时间额外扩大的半径系数
 BLACK_TRACK_MAX_DT_S = 0.2  # 帧间隔超过该值时不信任旧速度,重新初始化
+BLACK_TRACK_SIZE_ALPHA = 0.25  # 框宽高平滑系数(越大越跟当前测量,越小越稳)
 
 # 模式 1 场地排除:先 YOLO 检出目标,再看目标框外一圈是否被当前场地色/黑色包围。
 # 不再用整个场地的外接大框判断,避免与场地色接近的物料把自己排除。

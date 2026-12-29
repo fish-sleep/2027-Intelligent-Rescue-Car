@@ -26,27 +26,27 @@ typedef enum {
     RESCUE_WAIT_INSPECTION_DELAY, /* 低头到位后再延时，丢弃旧帧，只用最新画面复检。 */
     RESCUE_WAIT_CAMERA_INSPECTION,
     RESCUE_WAIT_CONFIRM_CLAW_OPEN,
-    RESCUE_FIELD_TURN_TO_PLACE,    /* 复检后按全局位姿算方位角，原地掉头朝向投放区。 */
+    RESCUE_FIELD_TURN_TO_PLACE,    /* 复检后里程计定点导航到投放区前方中点，再摆正到 -90°。 */
     RESCUE_START_FIELD_NAVIGATION,
-    RESCUE_FIELD_WAIT_BLACK_LINE,  /* 切场地模式后先等黑线数据；无黑线则用里程计靠近。 */
-    RESCUE_FIELD_ODOM_APPROACH,    /* 无黑线时用里程计先靠近投放区。 */
-    RESCUE_FIELD_WAIT_BLACK_STOP,  /* 里程计到达后停车等待黑线数据。 */
+    RESCUE_FIELD_WAIT_BLACK_LINE,  /* 切场地模式后等待左右投放区/黑线视觉帧。 */
+    RESCUE_FIELD_ODOM_APPROACH,    /* 旧流程保留：当前不再进入。 */
+    RESCUE_FIELD_WAIT_BLACK_STOP,  /* 旧流程保留：当前不再进入。 */
     RESCUE_WAIT_REJECT_CLAW_OPEN,
     RESCUE_WAIT_REJECT_BACKWARD,
     RESCUE_WAIT_REJECT_KNOCK_PREP,/* 复检失败：先合爪，等舵机到位再前撞。 */
     RESCUE_WAIT_REJECT_KNOCK,     /* 复检失败：用合拢的夹爪往前撞把物料顶出去。 */
     RESCUE_WAIT_REJECT_CLAW_RETURN,
-    RESCUE_FIELD_APPROACH,        /* 远距离视觉靠近，到 y 阈值后停车。 */
-    RESCUE_FIELD_ALIGN_X,         /* 摆正-90°，按黑线x偏差横移归中，直到|x-320|<=20px。 */
-    RESCUE_FIELD_DELIVER_TURN1,   /* 绿/黑转到左侧投放朝向；橙转到右侧投放朝向。 */
-    RESCUE_FIELD_DELIVER_STRAIGHT1,/* 沿第一段朝向直行120mm。 */
-    RESCUE_FIELD_DELIVER_TURN2,   /* 转到-90°。 */
-    RESCUE_FIELD_DELIVER_STRAIGHT2,/* 沿-90°直行100mm。 */
-    RESCUE_FIELD_DELIVER_PUSHER_UP,/* 抬起推台并等待到位。 */
-    RESCUE_FIELD_DELIVER_PUSH,    /* 推台抬起后再直行80mm。 */
-    RESCUE_FIELD_DELIVER_CLAW_OPEN,/* 大开爪释放物料。 */
-    RESCUE_FIELD_BACK_OFF,        /* 后退固定距离，离开投放点。 */
-    RESCUE_FIELD_RETREAT,         /* 合爪后倒车撤退，并切回物资识别。 */
+    RESCUE_FIELD_APPROACH,        /* 视觉伺服靠近，到 y 阈值后直接投放。 */
+    RESCUE_FIELD_ALIGN_X,         /* 旧流程保留：当前不再进入。 */
+    RESCUE_FIELD_DELIVER_TURN1,   /* 旧多段投放保留：当前不再进入。 */
+    RESCUE_FIELD_DELIVER_STRAIGHT1,/* 旧多段投放保留：当前不再进入。 */
+    RESCUE_FIELD_DELIVER_TURN2,   /* 旧多段投放保留：当前不再进入。 */
+    RESCUE_FIELD_DELIVER_STRAIGHT2,/* 旧多段投放保留：当前不再进入。 */
+    RESCUE_FIELD_DELIVER_PUSHER_UP,/* 开爪后抬起推台并等待到位。 */
+    RESCUE_FIELD_DELIVER_PUSH,    /* 沿当前车头方向往前推进80mm。 */
+    RESCUE_FIELD_DELIVER_CLAW_OPEN,/* 到达投放区后直接大开爪。 */
+    RESCUE_FIELD_BACK_OFF,        /* 推进后后退，放下推台、合起夹爪。 */
+    RESCUE_FIELD_RETREAT,         /* 投放完成，校准位姿并切回物资识别。 */
     RESCUE_WAIT_RESTART_HEADING,
     RESCUE_STOPPED,
     RESCUE_ERROR
@@ -56,11 +56,6 @@ typedef enum {
 #define MEMU_ORANGE_TARGET_TYPE            (2U)
 #define MEMU_BLACK_TARGET_TYPE             (3U)
 #define MEMU_BLUE_TARGET_TYPE              (4U)
-/* 单目标按宽窗口夹取；多目标必须先通过纵向目标数量筛选。 */
-#define MEMU_SINGLE_TARGET_X_MIN           (150)
-#define MEMU_SINGLE_TARGET_X_MAX           (450)
-#define MEMU_SINGLE_TARGET_Y_MIN           (230)
-#define MEMU_SINGLE_TARGET_Y_MAX           (440)
 /* 第二轮可接受窗口：X 260～330（与视觉伺服第二轮窗口一致）。 */
 #define MEMU_SECONDARY_X_MIN               (260)
 #define MEMU_SECONDARY_X_MAX               (330)
@@ -68,28 +63,23 @@ typedef enum {
 #define MEMU_SECONDARY_Y_MAX               (330)
 #define MEMU_SECONDARY_LOCK_NONE            (0U)
 #define MEMU_SECONDARY_LOCK_ORANGE          (1U)
-#define MEMU_SECONDARY_LOCK_GREEN_BLACK     (2U)
-#define MEMU_MULTI_TARGET_X_MIN            (240)
-#define MEMU_MULTI_TARGET_X_MAX            (330)
+#define MEMU_SECONDARY_LOCK_GREEN           (2U)
 #define MEMU_MULTI_TARGET_Y_MIN            (220)
 #define MEMU_MULTI_TARGET_Y_MAX            (310)
 /* 首轮可接受窗口：X 290～320（区间中心 305，与视觉伺服纠偏中心一致）。 */
 #define MEMU_FIRST_GREEN_X_MIN             (290)
 #define MEMU_FIRST_GREEN_X_MAX             (320)
-#define MEMU_FIRST_GREEN_Y_MIN             (250)
-#define MEMU_FIRST_GREEN_Y_MAX             (350)
-#define MEMU_MULTI_GREEN_Y_SPREAD_MAX      (40)
 /*
  * 选目标时的同档容差（先 x 后 y）：
- * 先选 x 离画面中心 320 最近（x 误差最小）的目标；
+ * 先选 x 离画面中心 310 最近（x 误差最小）的目标；
  * 与最小 x 误差相差不超过这个值的视为同一档，档内再选 y 最大（离车最近）的。
  */
 #define MEMU_GREEN_X_TIE_PX                (20)
-/* 选目标比较 x 用的中心：图像水平中线（640 宽时为 320）。 */
-#define MEMU_SELECT_CENTER_X               (320)
-#define MEMU_MULTI_TARGET_MIN_COUNT        (2U) /* 不分颜色，且带内必须有绿色 */
+/* 图像尺寸用于串口坐标合法性检查；中线按实车标定值 310 使用。 */
+#define MEMU_IMAGE_WIDTH                   (640)
+#define MEMU_IMAGE_HEIGHT                  (480)
+#define MEMU_IMAGE_CENTER_X                (310)
 #define MEMU_GREEN_ALIGN_STEP_DEG          (5.0f)
-#define MEMU_MULTI_ALIGN_STEP_DEG          (15.0f)
 /*
  * 物料模式横向对准：把目标 X 与目标中心 305 的像素偏差换算成这一步要转的航向角：
  *   step_deg = (x - 305) / k        k = 每度多少像素(px/deg)
@@ -115,8 +105,6 @@ typedef enum {
 #define MEMU_TARGET_ALIGN_CALIB_MAX_MOVE_PX (200.0f)
 /* 标定滑动平均系数：新样本占 1/2，收敛快又不被单帧抖动带跑。 */
 #define MEMU_TARGET_ALIGN_CALIB_ALPHA      (0.5f)
-/* 图像 X 增大表示目标在右侧；若摄像头画面镜像，只需改成 -1.0f。 */
-#define MEMU_TARGET_TURN_SIGN              (1.0f)
 /*
  * 搜索：找不到目标时不再一次转 15° 再停下判断，而是原地连续转圈。
  * 轮速 15 rpm ≈ 44.6°/s，转一圈约 8 s；转满 SPIN_MAX_MS 还没有目标就报错，
@@ -124,7 +112,6 @@ typedef enum {
  */
 #define MEMU_SEARCH_SPIN_RPM               (-15.0f)
 #define MEMU_SEARCH_SPIN_MAX_MS            (22000U)
-#define MEMU_APPROACH_FAR_Y_MIN            (20)
 #define MEMU_APPROACH_MIN_STEP_MM          (30.0f)
 #define MEMU_CAPTURE_FORWARD_MM            (100.0f)
 /*
@@ -207,20 +194,20 @@ typedef enum {
  * 先原地掉头朝向投放区，再由视觉纠偏接近并用这两个坐标做投放后校准。
  */
 #define MEMU_FIELD_PLACE1_X_MM             (1450.0f)
-#define MEMU_FIELD_PLACE1_Y_MM             (600.0f)
+#define MEMU_FIELD_PLACE1_Y_MM             (500.0f)
 #define MEMU_FIELD_PLACE2_X_MM             (1750.0f)
-#define MEMU_FIELD_PLACE2_Y_MM             (600.0f)
+#define MEMU_FIELD_PLACE2_Y_MM             (500.0f)
+/* 复检后先用里程计导航到投放区前方的共同中点，再摆正到 -90°。 */
+#define MEMU_FIELD_NAV_X_MM                (1600.0f)
+#define MEMU_FIELD_NAV_Y_MM                (800.0f)
 #define MEMU_DEG_PER_RAD                   (57.29577951308232f)
 /*
  * 场地模式帧格式 (t,x,y,line)，新模式一帧同时给左右两个投放区：
  *   (11,xL,yL,0,12,xR,yR,0) —— t=11 = 区域1（黑线左侧，放绿/黑物料），
  *                              t=12 = 区域2（黑线右侧，放橙色物料）。
  * 本轮要投哪个区由物料的类别决定：橙(伤员) → 区域2，绿/黑 → 区域1。
+ * 帧类型常量直接使用 CAM.h 的 CAM_COLOR_ZONE1/CAM_COLOR_ZONE2/CAM_COLOR_BLACK_LEGACY。
  */
-#define MEMU_FIELD_FRAME_ZONE1             (11U)
-#define MEMU_FIELD_FRAME_ZONE2             (12U)
-/* 旧版摄像头协议 (2,x,y,0)：t=2 表示黑色中线，x/y 为其中心坐标。 */
-#define MEMU_FIELD_FRAME_BLACK              (2U)
 /* 区域信息不是每帧都有，最近一次检测结果在该时间内继续有效。 */
 #define MEMU_FIELD_HOLD_MS                 (500U)
 
@@ -228,9 +215,8 @@ typedef enum {
  * 视觉伺服接近：投放区（红色框）中心与画面中线的偏差换算成差速纠偏量。
  * 画面 x 增大表示目标在右侧，此时正转（航向角增大）让车头追过去；
  * 若摄像头画面左右镜像，把 MEMU_FIELD_STEER_SIGN 改成 -1.0f。
- * IMAGE_CENTER_X 必须等于模型输入宽度的一半（输入 640 宽时就是 320）。
+ * 画面中心使用 MEMU_IMAGE_CENTER_X（当前按实车标定为 310）。
  */
-#define MEMU_FIELD_IMAGE_CENTER_X          (320)
 #define MEMU_FIELD_STEER_SIGN              (1.0f)
 #define MEMU_FIELD_STEER_DEADBAND_PX       (12)
 /*
@@ -243,19 +229,21 @@ typedef enum {
 #define MEMU_FIELD_BLACK_X_FILTER_ALPHA    (0.35f)
 
 /*
- * 远距离视觉靠近到 y>=200 停车，然后做黑线归中：
+ * 远距离视觉靠近到 y>=180 停车，然后做黑线归中：
  *   1) 摆正车身到 -90°；
  *   2) 测黑线 x 与 320 的偏差；
  *   3) 黑线在左：转180° → 按偏差比例前进 → 转回-90°；
  *      黑线在右：转0°   → 按偏差比例前进 → 转回-90°；
  *   4) 重新测黑线偏差，直到 |x-320|<=20px。
  */
-#define MEMU_FIELD_ALIGN_Y_MIN             (200)
+#define MEMU_FIELD_ALIGN_Y_MIN             (180)
+/* 视觉伺服靠近投放区的到达阈值；到达后不再摆正车身，直接执行投放动作。 */
+#define MEMU_FIELD_APPROACH_STOP_Y_MIN     (330)
 /* 视觉靠近 y 值一阶低通，抑制帧间抖动；连续多帧达到阈值才停车。 */
 #define MEMU_FIELD_APPROACH_Y_FILTER_ALPHA (0.35f)
-/* 低通后的 y 每 5 个取一组，去掉最大/最小后取剩下 3 个的均值。 */
-#define MEMU_FIELD_APPROACH_Y_WINDOW_SIZE  (5U)
-#define MEMU_FIELD_APPROACH_Y_CONFIRM_FRAMES (3U)
+/* 低通后的 y 每 10 个取一组，去掉最大 2 个、最小 2 个，剩下 6 个取均值。 */
+#define MEMU_FIELD_APPROACH_Y_WINDOW_SIZE  (10U)
+#define MEMU_FIELD_APPROACH_Y_CONFIRM_FRAMES (5U)
 #define MEMU_FIELD_ALIGN_TOL_PX            (40.0f)
 #define MEMU_FIELD_ALIGN_LEFT_HEADING_DEG  (180.0f)
 #define MEMU_FIELD_ALIGN_RIGHT_HEADING_DEG (0.0f)
@@ -275,15 +263,13 @@ typedef enum {
  */
 #define MEMU_FIELD_APPROACH_RPM             (60.0f)
 /*
- * 最终投放动作（按左右分区固定）：
- *   绿/黑左侧区域1：转到0° → 直行120mm → 转回-90° → 直行100mm
- *                  → 抬推台 → 推进80mm → 开爪
- *   橙右侧区域2 ：转到180° → 直行120mm → 转回-90° → 直行100mm
- *                  → 抬推台 → 推进80mm → 开爪
- * 开爪后沿用 BACK_OFF → RETREAT 完成后退、合爪和转向。
+ * 视觉伺服到达后的投放动作：
+ *   直接开爪 → 抬推台 → 沿当前车头方向推进80mm
+ *   → 后退150mm → 放下推台 → 合起夹爪 → 校准里程计并回搜索。
+ * 到达后不再摆正车身，也不再执行左右转向的固定投放段。
  */
-#define MEMU_FIELD_DELIVER_LEFT_HEADING_DEG   (0.0f)
-#define MEMU_FIELD_DELIVER_RIGHT_HEADING_DEG  (180.0f)
+#define MEMU_FIELD_DELIVER_LEFT_HEADING_DEG   (180.0f)
+#define MEMU_FIELD_DELIVER_RIGHT_HEADING_DEG  (0.0f)
 #define MEMU_FIELD_DELIVER_STRAIGHT1_MM       (120.0f)
 #define MEMU_FIELD_DELIVER_STRAIGHT2_MM       (100.0f)
 #define MEMU_FIELD_DELIVER_PUSH_MM            (80.0f)
@@ -298,7 +284,7 @@ volatile uint8_t START_FLAG = 0U;
  * 已成功投放的物料数（每完成一次"推进到位"加 1），用来区分轮次：
  *   0 → 第 1 轮：只抓一个绿色；
  *   1 → 第 2 轮：只抓橙色；
- *   >=2 → 第 3 轮起：绿色、橙色、黑色都可以，橙色优先。
+ *   >=2 → 第 3 轮起：绿色、橙色可以作为目标，橙色优先；黑色不抓取。
  */
 static uint8_t g_delivered_count = 0U;
 
@@ -345,6 +331,11 @@ static float g_telemetry_forward_rpm;
 static uint32_t g_field_black_wait_tick;
 static uint8_t g_field_align_phase;
 static uint32_t g_field_align_tick;
+/* 摆放阶段里程计定点导航与 -90° 摆正的分段。 */
+static uint8_t g_field_nav_phase;
+/* 切场地模式后等待摄像头从复检俯仰角回到场地俯仰角。 */
+static uint8_t g_field_camera_settle_active;
+static uint32_t g_field_camera_settle_tick;
 static float g_field_align_lateral_heading_deg;
 static float g_field_align_shift_mm;
 
@@ -412,7 +403,7 @@ static float MEMU_ClawOpenDegForTarget(int32_t target_type)
     return MEMU_CLAW_OPEN_GREEN_DEG;
 }
 
-/* 允许的组合：仅橙、仅绿、仅黑、绿+黑。 */
+/* 允许的组合：仅橙、仅绿；黑色物料不参与抓取。 */
 static uint8_t MEMU_IsAllowedTargetGroup(uint8_t total_count,
                                          uint8_t green_count,
                                          uint8_t orange_count,
@@ -422,12 +413,11 @@ static uint8_t MEMU_IsAllowedTargetGroup(uint8_t total_count,
     uint8_t recognized_count;
 
     recognized_count = green_count + orange_count + black_count + blue_count;
-    if ((total_count == 0U) || (blue_count != 0U) ||
+    if ((total_count == 0U) || (blue_count != 0U) || (black_count != 0U) ||
         (recognized_count != total_count)) {
         return 0U;
     }
-    if ((orange_count != 0U) &&
-        ((green_count != 0U) || (black_count != 0U))) {
+    if ((orange_count != 0U) && (green_count != 0U)) {
         return 0U;
     }
     return 1U;
@@ -495,6 +485,8 @@ static void MEMU_ResetFieldVision(void)
     g_field_black_x_filtered = 0.0f;
     g_field_black_filter_ready = 0U;
     MEMU_ResetFieldApproachY();
+    g_field_camera_settle_active = 0U;
+    g_field_camera_settle_tick = 0U;
     g_field_black_wait_tick = 0U;
     g_field_align_phase = 0U;
     g_field_align_tick = 0U;
@@ -505,12 +497,22 @@ static void MEMU_ResetFieldVision(void)
 /* 黑线数据是否在保持时间内新鲜有效。 */
 static uint8_t MEMU_FieldBlackFresh(uint32_t now)
 {
-    if ((g_field_black_seen != 0U) &&
-        ((uint32_t)(now - g_field_black_tick) <=
+    if ((g_field_black_seen == 0U) ||
+        ((uint32_t)(now - g_field_black_tick) >
          (uint32_t)MEMU_FIELD_HOLD_MS)) {
-        return 1U;
+        return 0U;
     }
-    return 0U;
+    /* 串口数值合法性：坐标必须在摄像头画面范围内。 */
+    if ((g_field_black_x < 0) ||
+        (g_field_black_x >= MEMU_IMAGE_WIDTH)) {
+        return 0U;
+    }
+    if ((g_field_black_y_valid != 0U) &&
+        ((g_field_black_y < 0) ||
+         (g_field_black_y >= MEMU_IMAGE_HEIGHT))) {
+        return 0U;
+    }
+    return 1U;
 }
 
 /*
@@ -524,7 +526,11 @@ static void MEMU_UpdateFieldFrame(const CAM_ColorTarget *frame, uint32_t now)
 {
     uint8_t zone_index;
 
-    if (frame->color == MEMU_FIELD_FRAME_BLACK) {
+    if (frame->color == CAM_COLOR_BLACK_LEGACY) {
+        if ((frame->x < 0) || (frame->x >= MEMU_IMAGE_WIDTH) ||
+            (frame->y < 0) || (frame->y >= MEMU_IMAGE_HEIGHT)) {
+            return;
+        }
         g_field_black_x = frame->x;
         g_field_black_y = frame->y;
         g_field_black_tick = now;
@@ -533,9 +539,9 @@ static void MEMU_UpdateFieldFrame(const CAM_ColorTarget *frame, uint32_t now)
         return;
     }
 
-    if (frame->color == MEMU_FIELD_FRAME_ZONE1) {
+    if (frame->color == CAM_COLOR_ZONE1) {
         zone_index = 0U;
-    } else if (frame->color == MEMU_FIELD_FRAME_ZONE2) {
+    } else if (frame->color == CAM_COLOR_ZONE2) {
         zone_index = 1U;
     } else {
         return;
@@ -545,7 +551,7 @@ static void MEMU_UpdateFieldFrame(const CAM_ColorTarget *frame, uint32_t now)
     g_field_zone_y[zone_index] = frame->y;
     g_field_zone_tick[zone_index] = now;
     g_field_zone_seen[zone_index] = 1U;
-    if (frame->line_mm > 0) {
+    if ((frame->line_mm > 0) && (frame->line_mm < MEMU_IMAGE_WIDTH)) {
         g_field_black_x = frame->line_mm;
         g_field_black_tick = now;
         g_field_black_seen = 1U;
@@ -565,7 +571,7 @@ static float MEMU_FieldSteerRpm(uint8_t target_found, float target_x)
         return 0.0f;
     }
 
-    error_px = target_x - (float)MEMU_FIELD_IMAGE_CENTER_X;
+    error_px = target_x - (float)MEMU_IMAGE_CENTER_X;
     if ((error_px <= (float)MEMU_FIELD_STEER_DEADBAND_PX) &&
         (error_px >= -(float)MEMU_FIELD_STEER_DEADBAND_PX)) {
         return 0.0f;
@@ -797,7 +803,7 @@ static uint8_t MEMU_FindBestGreenTarget(const CAM_Target *targets,
 
         green_count++;
         x_error = MEMU_AbsI32(targets[index].x -
-                              MEMU_SELECT_CENTER_X);
+                              MEMU_IMAGE_CENTER_X);
         if ((found == 0U) || (x_error < best_x_error)) {
             best_x_error = x_error;
             found = 1U;
@@ -827,7 +833,7 @@ static uint8_t MEMU_FindBestGreenTarget(const CAM_Target *targets,
             if (skip_this != 0U) continue;
 
             x_error = MEMU_AbsI32(targets[index].x -
-                                  MEMU_SELECT_CENTER_X);
+                                  MEMU_IMAGE_CENTER_X);
             if (x_error > (best_x_error + (int32_t)MEMU_GREEN_X_TIE_PX)) {
                 continue;
             }
@@ -1000,7 +1006,7 @@ static uint8_t MEMU_TargetNearIsolated(const CAM_Target *targets,
     if ((targets == NULL) || (self == NULL)) return 1U;
     if (self->distance_mm <= 0) return 1U;
 
-    self_lateral_mm = ((float)self->x - (float)MEMU_FIELD_IMAGE_CENTER_X) *
+    self_lateral_mm = ((float)self->x - (float)MEMU_IMAGE_CENTER_X) *
                       (float)self->distance_mm / MEMU_CAMERA_FOCAL_PX;
 
     for (index = 0U; index < target_count; index++) {
@@ -1012,7 +1018,7 @@ static uint8_t MEMU_TargetNearIsolated(const CAM_Target *targets,
         if (targets[index].distance_mm <= 0) continue;
 
         other_lateral_mm = ((float)targets[index].x -
-                            (float)MEMU_FIELD_IMAGE_CENTER_X) *
+                            (float)MEMU_IMAGE_CENTER_X) *
                            (float)targets[index].distance_mm / MEMU_CAMERA_FOCAL_PX;
         lateral_mm = other_lateral_mm - self_lateral_mm;
         depth_mm = (float)targets[index].distance_mm - (float)self->distance_mm;
@@ -1206,9 +1212,8 @@ static uint8_t MEMU_TargetMatchesSecondaryLock(int32_t target_type)
     if (g_secondary_lock_type == MEMU_SECONDARY_LOCK_ORANGE) {
         return (uint8_t)(target_type == (int32_t)MEMU_ORANGE_TARGET_TYPE);
     }
-    if (g_secondary_lock_type == MEMU_SECONDARY_LOCK_GREEN_BLACK) {
-        return (uint8_t)((target_type == (int32_t)MEMU_GREEN_TARGET_TYPE) ||
-                         (target_type == (int32_t)MEMU_BLACK_TARGET_TYPE));
+    if (g_secondary_lock_type == MEMU_SECONDARY_LOCK_GREEN) {
+        return (uint8_t)(target_type == (int32_t)MEMU_GREEN_TARGET_TYPE);
     }
     return 0U;
 }
@@ -1223,12 +1228,13 @@ static uint8_t MEMU_IsRound2OrangeOnly(void)
  * 当前轮次允许作为"物料目标"的类型（搜索/蓝色撞开/选目标都用这一份规则）：
  *   第 1 轮（START_FLAG == 0）：只算绿色；
  *   第 2 轮：只算橙色；
- *   第 3 轮起：绿色、橙色、黑色都可作为目标，橙色优先；
- *   蓝色任何时候都不算目标。单次搬运最多携带一个橙色物料。
+ *   第 3 轮起：绿色、橙色可作为目标，橙色优先；
+ *   黑色不抓取，蓝色任何时候都不算目标。单次搬运最多携带一个橙色物料。
  */
 static uint8_t MEMU_IsRoundTargetType(int32_t type)
 {
-    if (type == (int32_t)MEMU_BLUE_TARGET_TYPE) {
+    if ((type == (int32_t)MEMU_BLUE_TARGET_TYPE) ||
+        (type == (int32_t)MEMU_BLACK_TARGET_TYPE)) {
         return 0U;
     }
     if (START_FLAG == 0U) {
@@ -1237,13 +1243,15 @@ static uint8_t MEMU_IsRoundTargetType(int32_t type)
     if (MEMU_IsRound2OrangeOnly() != 0U) {
         return (uint8_t)(type == (int32_t)MEMU_ORANGE_TARGET_TYPE);
     }
-    return 1U;
+    return (uint8_t)((type == (int32_t)MEMU_GREEN_TARGET_TYPE) ||
+                     (type == (int32_t)MEMU_ORANGE_TARGET_TYPE));
 }
 
 /* 第二轮候选允许条件：排除蓝色；第 2 轮只允许橙色；有类别锁定时只允许锁定类别。 */
 static uint8_t MEMU_IsSelectable(const CAM_Target *target, uint8_t respect_lock)
 {
-    if (target->type == (int32_t)MEMU_BLUE_TARGET_TYPE) {
+    if ((target->type == (int32_t)MEMU_BLUE_TARGET_TYPE) ||
+        (target->type == (int32_t)MEMU_BLACK_TARGET_TYPE)) {
         return 0U;
     }
     if ((MEMU_IsRound2OrangeOnly() != 0U) &&
@@ -1344,7 +1352,7 @@ static uint8_t MEMU_FindSecondaryTarget(const CAM_Target *targets,
                  (int32_t)MEMU_ISOLATED_MIN_PX)) continue;
 
             x_error = MEMU_AbsI32(targets[index].x -
-                                  MEMU_SELECT_CENTER_X);
+                                  MEMU_IMAGE_CENTER_X);
             if ((found == 0U) || (x_error < best_x_error)) {
                 best_x_error = x_error;
                 found = 1U;
@@ -1365,7 +1373,7 @@ static uint8_t MEMU_FindSecondaryTarget(const CAM_Target *targets,
                      (int32_t)MEMU_ISOLATED_MIN_PX)) continue;
 
                 x_error = MEMU_AbsI32(targets[index].x -
-                                      MEMU_SELECT_CENTER_X);
+                                      MEMU_IMAGE_CENTER_X);
                 if (x_error > (best_x_error + (int32_t)MEMU_GREEN_X_TIE_PX)) {
                     continue;
                 }
@@ -1411,7 +1419,7 @@ static HAL_StatusTypeDef MEMU_AdjustSecondaryTargetGroup(
     if (g_secondary_lock_type == MEMU_SECONDARY_LOCK_NONE) {
         g_secondary_lock_type =
             (selected_target.type == (int32_t)MEMU_ORANGE_TARGET_TYPE) ?
-            MEMU_SECONDARY_LOCK_ORANGE : MEMU_SECONDARY_LOCK_GREEN_BLACK;
+            MEMU_SECONDARY_LOCK_ORANGE : MEMU_SECONDARY_LOCK_GREEN;
     }
 
     /*
@@ -1697,7 +1705,7 @@ void MEMU_Run(void)
                 field_approach_y = zone_y;
                 field_approach_y_valid = 1U;
             }
-            /* 对用于停车判断的 y 做一阶低通，再取最近 5 个低通值的去极值均值。 */
+            /* 对用于停车判断的 y 做一阶低通，再从最近 10 个低通值去掉最大2个、最小2个后取均值。 */
             if (field_approach_y_valid != 0U) {
                 g_telemetry_y_raw = field_approach_y;
                 if (g_field_approach_y_filter_ready == 0U) {
@@ -1722,25 +1730,34 @@ void MEMU_Run(void)
                 }
                 if (g_field_approach_y_window_count >=
                     MEMU_FIELD_APPROACH_Y_WINDOW_SIZE) {
+                    float sorted_y[MEMU_FIELD_APPROACH_Y_WINDOW_SIZE];
                     float sum_y;
-                    float min_y;
-                    float max_y;
 
-                    sum_y = 0.0f;
-                    min_y = g_field_approach_y_window[0];
-                    max_y = g_field_approach_y_window[0];
+                    /* 插入排序后去掉最小2个和最大2个，剩余6个求平均。 */
                     for (index = 0U;
                          index < MEMU_FIELD_APPROACH_Y_WINDOW_SIZE;
                          index++) {
-                        float value_y;
+                        float key_y;
+                        uint8_t insert_pos;
 
-                        value_y = g_field_approach_y_window[index];
-                        sum_y += value_y;
-                        if (value_y < min_y) min_y = value_y;
-                        if (value_y > max_y) max_y = value_y;
+                        key_y = g_field_approach_y_window[index];
+                        insert_pos = index;
+                        while ((insert_pos > 0U) &&
+                               (sorted_y[insert_pos - 1U] > key_y)) {
+                            sorted_y[insert_pos] =
+                                sorted_y[insert_pos - 1U];
+                            insert_pos--;
+                        }
+                        sorted_y[insert_pos] = key_y;
+                    }
+                    sum_y = 0.0f;
+                    for (index = 2U;
+                         index < (MEMU_FIELD_APPROACH_Y_WINDOW_SIZE - 2U);
+                         index++) {
+                        sum_y += sorted_y[index];
                     }
                     g_field_approach_y_output =
-                        (sum_y - min_y - max_y) / 3.0f;
+                        sum_y / (float)(MEMU_FIELD_APPROACH_Y_WINDOW_SIZE - 4U);
                 } else {
                     g_field_approach_y_output = g_field_approach_y_filtered;
                 }
@@ -1809,8 +1826,7 @@ void MEMU_Run(void)
                 } else {
                     secondary_group_available = (uint8_t)(
                         (frame_green_count != 0U) ||
-                        (frame_orange_count != 0U) ||
-                        (frame_black_count != 0U));
+                        (frame_orange_count != 0U));
                     /*
                      * 第三轮起只判断窗口内的目标组合；窗口外目标不再阻止夹取。
                      * 只要 X=260～330、Y=260～330 内存在允许组合即可执行。
@@ -2323,7 +2339,8 @@ void MEMU_Run(void)
                     g_captured_is_casualty = (uint8_t)(
                         (uint16_t)g_inspection_orange_success_count * 2U >
                         (uint16_t)g_inspection_success_count);
-                    /* 复检成功：先按全局位姿掉头朝向投放区，再切场地视觉引导。 */
+                    /* 复检成功：先用里程计定点导航到投放区前方，再切场地视觉引导。 */
+                    g_field_nav_phase = 0U;
                     g_rescue_state = RESCUE_FIELD_TURN_TO_PLACE;
                 } else if ((g_inspection_frame_count >=
                             MEMU_INSPECTION_MAX_FRAMES) &&
@@ -2350,6 +2367,7 @@ void MEMU_Run(void)
             if ((uint32_t)(now - g_rescue_servo_start_tick) >=
                 MEMU_CONFIRM_CLAW_OPEN_HOLD_MS) {
                 if (Servo_SetAngle(2U, MEMU_CLAW_CLOSE_DEG) == HAL_OK) {
+                    g_field_nav_phase = 0U;
                     g_rescue_state = RESCUE_FIELD_TURN_TO_PLACE;
                 } else {
                     MEMU_RescueFail();
@@ -2360,8 +2378,8 @@ void MEMU_Run(void)
         case RESCUE_START_FIELD_NAVIGATION:
             /*
              * 夹爪保持夹紧，发 CHANGDI 切换场地识别；
-             * 不再做任何里程计定点导航，切好场地模式后直接用黑色中线视觉纠偏
-             * 前往投放区。
+             * 里程计定点导航已经在 TURN_TO_PLACE 完成，这里切场地模式后
+             * 等待摄像头稳定，再用左右投放区视觉帧做伺服靠近。
              */
             if (CAM_SendCommand(MEMU_CAPTURED_COMMAND) == HAL_OK) {
                 /* 场地模式改用 (11,xL,yL,line,12,xR,yR,line)，由 CAM_GetColorTargets() 解析。 */
@@ -2373,6 +2391,8 @@ void MEMU_Run(void)
                                    MAIN_CAMERA_Y_FIELD_DEG) == HAL_OK) {
                     Drive_Stop();
                     g_rescue_last_frame_sequence = CAM_FrameSequence;
+                    g_field_camera_settle_active = 1U;
+                    g_field_camera_settle_tick = now;
                     g_field_black_wait_tick = now;
                     g_rescue_state = RESCUE_FIELD_WAIT_BLACK_LINE;
                 } else {
@@ -2385,44 +2405,38 @@ void MEMU_Run(void)
 
         case RESCUE_FIELD_WAIT_BLACK_LINE:
             /*
-             * 切到场地模式后先等黑线数据：
-             *   - 收到黑线 → 直接进入单一视觉差速靠近；
-             *   - 等待超时仍没有黑线 → 先用里程计靠近投放区，
-             *     途中/到达后收到黑线再切回视觉引导。
+             * 切到场地模式后等待视觉帧：
+             *   - 收到左右投放区帧，或旧协议黑线帧 → 进入视觉伺服靠近；
+             *   - 当前不再用里程计做兜底，避免破坏已经完成的定点导航。
              */
             if (Drive_GetState() == DRIVE_STATE_ERROR) {
                 MEMU_RescueFail();
                 break;
             }
-            if (MEMU_FieldBlackFresh(now) != 0U) {
+            /*
+             * 复检时摄像头在45°，切 CHANGDI 后要先把镜头抬回场地角度。
+             * 这段时间内收到的低角度黑线 y 偏大，不能拿来触发靠近结束。
+             */
+            if (g_field_camera_settle_active != 0U) {
+                if ((uint32_t)(now - g_field_camera_settle_tick) <
+                    MEMU_SERVO_SETTLE_MS) {
+                    break;
+                }
+                g_field_camera_settle_active = 0U;
+                /* 丢弃低角度阶段的黑线/投放区/y 滤波缓存，重新从场地角度取样。 */
+                MEMU_ResetFieldVision();
+                g_rescue_last_frame_sequence = CAM_FrameSequence;
+                g_field_black_wait_tick = now;
+                break;
+            }
+            /*
+             * 新版视觉同时发送左右两个投放区帧 (11,...,12,...)；
+             * 只要收到选中区域或黑线数据，就进入视觉伺服。这里不再用里程计兜底。
+             */
+            if ((zone_found != 0U) || (field_line_found != 0U)) {
                 MEMU_ResetFieldApproachY();
                 g_rescue_state = RESCUE_FIELD_APPROACH;
                 break;
-            }
-            if ((uint32_t)(now - g_field_black_wait_tick) >=
-                MEMU_FIELD_BLACK_WAIT_MS) {
-                if (Drive_HasValidPose() == 0U) {
-                    break;
-                }
-                field_pose = Drive_GetPose();
-                /* 固定分区：绿/黑 → 左侧区域1，橙 → 右侧区域2。 */
-                if (g_captured_is_casualty != 0U) {
-                    field_target_x_mm = MEMU_FIELD_PLACE2_X_MM;
-                } else {
-                    field_target_x_mm = MEMU_FIELD_PLACE1_X_MM;
-                }
-                field_target_y_mm = MEMU_FIELD_ODOM_APPROACH_Y_MM;
-                field_heading_deg = atan2f(field_target_y_mm - field_pose.y_mm,
-                                           field_target_x_mm - field_pose.x_mm) *
-                                    MEMU_DEG_PER_RAD;
-                if (Drive_GoTo_Angle(field_target_x_mm,
-                                     field_target_y_mm,
-                                     field_heading_deg, 0U,
-                                     MEMU_FINAL_HEADING_DEG) == HAL_OK) {
-                    g_rescue_state = RESCUE_FIELD_ODOM_APPROACH;
-                } else {
-                    MEMU_RescueFail();
-                }
             }
             break;
 
@@ -2459,9 +2473,10 @@ void MEMU_Run(void)
 
         case RESCUE_FIELD_TURN_TO_PLACE:
             /*
-             * 复检后先根据里程计全局位姿和投放区坐标计算方位角，
-             * 原地掉头让车头朝向选中的投放区（橙色=区域2，绿/黑=区域1），
-             * 之后 START_FIELD_NAVIGATION 再切 CHANGDI 场地模式做视觉纠偏。
+             * 复检成功后恢复里程计定点导航：
+             *   阶段0：导航到投放区前方中点 (NAV_X, NAV_Y)；
+             *   阶段1：到达后再摆正车身到 -90°；
+             *   阶段2：摆正完成，切 CHANGDI 进入场地视觉伺服。
              */
             if (Drive_GetState() == DRIVE_STATE_ERROR) {
                 MEMU_RescueFail();
@@ -2471,24 +2486,43 @@ void MEMU_Run(void)
                 if (Drive_HasValidPose() == 0U) {
                     break;
                 }
-                field_pose = Drive_GetPose();
-                if (g_captured_is_casualty != 0U) {
-                    field_target_x_mm = MEMU_FIELD_PLACE2_X_MM;
-                    field_target_y_mm = MEMU_FIELD_PLACE2_Y_MM;
-                } else {
-                    field_target_x_mm = MEMU_FIELD_PLACE1_X_MM;
-                    field_target_y_mm = MEMU_FIELD_PLACE1_Y_MM;
-                }
-                field_heading_deg = atan2f(field_target_y_mm - field_pose.y_mm,
-                                           field_target_x_mm - field_pose.x_mm) *
-                                    MEMU_DEG_PER_RAD;
-                if (Go_mm(0.0f, field_heading_deg) != HAL_OK) {
-                    MEMU_RescueFail();
+                if (g_field_nav_phase == 0U) {
+                    field_pose = Drive_GetPose();
+                    field_heading_deg =
+                        atan2f(MEMU_FIELD_NAV_Y_MM - field_pose.y_mm,
+                               MEMU_FIELD_NAV_X_MM - field_pose.x_mm) *
+                        MEMU_DEG_PER_RAD;
+                    if (Drive_GoTo_Angle(MEMU_FIELD_NAV_X_MM,
+                                         MEMU_FIELD_NAV_Y_MM,
+                                         field_heading_deg, 0U,
+                                         field_heading_deg) == HAL_OK) {
+                        g_field_nav_phase = 1U;
+                    } else {
+                        MEMU_RescueFail();
+                    }
+                } else if (g_field_nav_phase == 1U) {
+                    /* 定点导航完成后单独把车头摆正到 -90°。 */
+                    if (Go_mm(0.0f, MEMU_FINAL_HEADING_DEG) == HAL_OK) {
+                        g_field_nav_phase = 2U;
+                    } else {
+                        MEMU_RescueFail();
+                    }
                 }
                 break;
             }
             if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
-                g_rescue_state = RESCUE_START_FIELD_NAVIGATION;
+                if (g_field_nav_phase == 1U) {
+                    Drive_Stop();
+                    if (Go_mm(0.0f, MEMU_FINAL_HEADING_DEG) == HAL_OK) {
+                        g_field_nav_phase = 2U;
+                    } else {
+                        MEMU_RescueFail();
+                    }
+                } else if (g_field_nav_phase == 2U) {
+                    Drive_Stop();
+                    g_field_nav_phase = 0U;
+                    g_rescue_state = RESCUE_START_FIELD_NAVIGATION;
+                }
             }
             break;
 
@@ -2565,56 +2599,31 @@ void MEMU_Run(void)
 
         case RESCUE_FIELD_APPROACH:
             /*
-             * 远距离视觉靠近：单一视觉 x 差速，夹爪保持合拢。
-             * 到达 MEMU_FIELD_ALIGN_Y_MIN 后停车，进入 ALIGN_X 归中。
+             * 视觉伺服靠近：优先用视觉串口发来的选中左右投放区中心 x 纠偏；
+             * 没有投放区帧时，才回退用旧协议黑线 x 纠偏。
+             * 到达 y 阈值后直接执行投放，不再摆正车身、不再做 ALIGN_X。
              */
             if (Drive_GetState() == DRIVE_STATE_ERROR) {
                 MEMU_RescueFail();
                 break;
             }
-            if (Drive_HasValidPose() == 0U) {
-                break;
-            }
-            /*
-             * 视觉导航途中黑线丢失超过保持时间：
-             * 不再继续盲走，先用里程计靠近投放区，等黑线恢复后再切回视觉。
-             */
-            if (MEMU_FieldBlackFresh(now) == 0U) {
-                Drive_Stop();
-                field_pose = Drive_GetPose();
-                /* 固定分区：绿/黑 → 左侧区域1，橙 → 右侧区域2。 */
-                if (g_captured_is_casualty != 0U) {
-                    field_target_x_mm = MEMU_FIELD_PLACE2_X_MM;
-                } else {
-                    field_target_x_mm = MEMU_FIELD_PLACE1_X_MM;
-                }
-                field_target_y_mm = MEMU_FIELD_ODOM_APPROACH_Y_MM;
-                field_heading_deg = atan2f(field_target_y_mm - field_pose.y_mm,
-                                           field_target_x_mm - field_pose.x_mm) *
-                                    MEMU_DEG_PER_RAD;
-                if (Drive_GoTo_Angle(field_target_x_mm,
-                                     field_target_y_mm,
-                                     field_heading_deg, 0U,
-                                     MEMU_FINAL_HEADING_DEG) == HAL_OK) {
-                    MEMU_ResetFieldApproachY();
-                    g_rescue_state = RESCUE_FIELD_ODOM_APPROACH;
-                } else {
-                    MEMU_RescueFail();
-                }
-                break;
-            }
             if (new_frame == 0U) break;
+            if ((zone_found == 0U) && (field_line_found == 0U)) {
+                /* 视觉数据丢失时先停车等待，不再盲走，也不切回旧里程计流程。 */
+                Drive_Stop();
+                break;
+            }
 
             field_steer_rpm = MEMU_FieldSteerRpm(
-                (uint8_t)((field_line_found != 0U) || (zone_found != 0U)),
-                (field_line_found != 0U) ? g_field_black_x_filtered
-                                         : (float)zone_x);
+                (uint8_t)((zone_found != 0U) || (field_line_found != 0U)),
+                (zone_found != 0U) ? (float)zone_x
+                                   : g_field_black_x_filtered);
 
             if ((field_approach_y_valid != 0U) &&
                 (g_field_approach_y_window_count >=
                  MEMU_FIELD_APPROACH_Y_WINDOW_SIZE)) {
                 if (g_field_approach_y_output >=
-                    (float)MEMU_FIELD_ALIGN_Y_MIN) {
+                    (float)MEMU_FIELD_APPROACH_STOP_Y_MIN) {
                     if (g_field_approach_y_confirm_count < 0xFFU) {
                         g_field_approach_y_confirm_count++;
                     }
@@ -2628,9 +2637,13 @@ void MEMU_Run(void)
             if (g_field_approach_y_confirm_count >=
                 MEMU_FIELD_APPROACH_Y_CONFIRM_FRAMES) {
                 Drive_Stop();
-                g_field_align_phase = 0U;
-                g_field_align_tick = now;
-                g_rescue_state = RESCUE_FIELD_ALIGN_X;
+                if (Servo_SetAngle(2U,
+                                   MEMU_CLAW_OPEN_BIG_DEG) != HAL_OK) {
+                    MEMU_RescueFail();
+                } else {
+                    g_rescue_servo_start_tick = now;
+                    g_rescue_state = RESCUE_FIELD_DELIVER_CLAW_OPEN;
+                }
                 break;
             }
 
@@ -2646,10 +2659,10 @@ void MEMU_Run(void)
             /*
              * 黑线归中：
              *   1) 先原地摆正到 -90°；
-             *   2) 测黑线 x 和 320 的偏差；
+             *   2) 测黑线 x 与 MEMU_IMAGE_CENTER_X 的偏差；
              *   3) 黑线在左 → 转到180°、前进按偏差比例算出的距离、
              *      再转回-90°；黑线在右 → 转到0°、前进、再转回-90°；
-             *   4) 再测偏差，直到 |x-320|<=20px，然后停车结束。
+             *   4) 再测偏差，直到偏差进入容差，然后停车结束。
              */
             if (Drive_GetState() == DRIVE_STATE_ERROR) {
                 MEMU_RescueFail();
@@ -2674,7 +2687,10 @@ void MEMU_Run(void)
                     break;
                 }
                 if (MEMU_FieldBlackFresh(now) == 0U) {
+                    /* 黑线串口数据失效/丢失：不要停在归中状态，退回视觉导航。 */
                     Drive_Stop();
+                    MEMU_ResetFieldApproachY();
+                    g_rescue_state = RESCUE_FIELD_APPROACH;
                     break;
                 }
                 if (new_frame == 0U) break;
@@ -2682,7 +2698,7 @@ void MEMU_Run(void)
                     float error_px;
 
                     error_px = g_field_black_x_filtered -
-                               (float)MEMU_FIELD_IMAGE_CENTER_X;
+                               (float)MEMU_IMAGE_CENTER_X;
                     if ((error_px <= MEMU_FIELD_ALIGN_TOL_PX) &&
                         (error_px >= -MEMU_FIELD_ALIGN_TOL_PX)) {
                         Drive_Stop();
@@ -2742,7 +2758,7 @@ void MEMU_Run(void)
             break;
 
         case RESCUE_FIELD_DELIVER_TURN1:
-            /* 绿/黑：转到0°；橙：转到180°。 */
+            /* 绿/黑：转到180°；橙：转到0°。 */
             if (Drive_GetState() == DRIVE_STATE_ERROR) {
                 MEMU_RescueFail();
                 break;
@@ -2829,8 +2845,8 @@ void MEMU_Run(void)
                 break;
             }
             if (Drive_GetState() == DRIVE_STATE_IDLE) {
-                if (Go_mm(MEMU_FIELD_DELIVER_PUSH_MM,
-                          MEMU_FINAL_HEADING_DEG) != HAL_OK) {
+                /* 不重新摆航向，沿当前车头方向往前推进。 */
+                if (Go_Line_mm(MEMU_FIELD_DELIVER_PUSH_MM) != HAL_OK) {
                     MEMU_RescueFail();
                 }
             } else if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
@@ -2839,19 +2855,6 @@ void MEMU_Run(void)
                 if (g_delivered_count < 0xFFU) {
                     g_delivered_count++;
                 }
-                if (Servo_SetAngle(2U,
-                                   MEMU_CLAW_OPEN_BIG_DEG) != HAL_OK) {
-                    MEMU_RescueFail();
-                } else {
-                    g_rescue_servo_start_tick = now;
-                    g_rescue_state = RESCUE_FIELD_DELIVER_CLAW_OPEN;
-                }
-            }
-            break;
-
-        case RESCUE_FIELD_DELIVER_CLAW_OPEN:
-            if ((uint32_t)(now - g_rescue_servo_start_tick) >=
-                MEMU_SERVO_SETTLE_MS) {
                 if (MEMU_MoveBackward(MEMU_FIELD_BACK_OFF_MM) == HAL_OK) {
                     g_rescue_state = RESCUE_FIELD_BACK_OFF;
                 } else {
@@ -2860,18 +2863,35 @@ void MEMU_Run(void)
             }
             break;
 
+        case RESCUE_FIELD_DELIVER_CLAW_OPEN:
+            /*
+             * 视觉伺服到达后已经打开夹爪，这里等开爪到位后抬起推台。
+             */
+            if ((uint32_t)(now - g_rescue_servo_start_tick) >=
+                MEMU_SERVO_SETTLE_MS) {
+                if (Servo_SetAngle(MAIN_PUSHER_SERVO_INDEX,
+                                   MAIN_PUSHER_UP_DEG) != HAL_OK) {
+                    MEMU_RescueFail();
+                } else {
+                    g_rescue_servo_start_tick = now;
+                    g_rescue_state = RESCUE_FIELD_DELIVER_PUSHER_UP;
+                }
+            }
+            break;
+
         case RESCUE_FIELD_BACK_OFF:
             if (Drive_GetState() == DRIVE_STATE_ERROR) {
                 MEMU_RescueFail();
             } else if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
-                /* 离开投放点后闭合夹爪，再倒车撤退。 */
-                if (Servo_SetAngle(2U,
-                                   MEMU_CLAW_CLOSE_DEG) != HAL_OK) {
+                /* 推进后后退，先放下推台，再合起夹爪。 */
+                if ((Servo_SetAngle(MAIN_PUSHER_SERVO_INDEX,
+                                    MAIN_PUSHER_DOWN_DEG) != HAL_OK) ||
+                    (Servo_SetAngle(2U,
+                                    MEMU_CLAW_CLOSE_DEG) != HAL_OK)) {
                     MEMU_RescueFail();
-                } else if (MEMU_MoveBackward(MEMU_FIELD_RETREAT_MM) == HAL_OK) {
-                    g_rescue_state = RESCUE_FIELD_RETREAT;
                 } else {
-                    MEMU_RescueFail();
+                    g_rescue_servo_start_tick = now;
+                    g_rescue_state = RESCUE_FIELD_RETREAT;
                 }
             }
             break;
@@ -2880,12 +2900,16 @@ void MEMU_Run(void)
             if (Drive_GetState() == DRIVE_STATE_ERROR) {
                 MEMU_RescueFail();
             } else if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
+                if ((uint32_t)(now - g_rescue_servo_start_tick) <
+                    MEMU_SERVO_SETTLE_MS) {
+                    break;
+                }
                 Drive_Stop();
                 /*
-                 * 放置完成、后退动作执行完之后校准里程计：
+                 * 放置完成、推进后已经后退、放下推台并合爪后校准里程计：
                  * 按刚放下的物料类别，把位姿直接对齐到对应投放区的坐标
                  * （绿/黑 → 区域1，橙 → 区域2），抵掉视觉接近/投放阶段的累计误差。
-                 * 车头角度保持当前值（此时仍是 -90°）。
+                 * 不再额外要求摆正车身，航向保持当前值。
                  */
                 {
                     Drive_Pose place_pose;

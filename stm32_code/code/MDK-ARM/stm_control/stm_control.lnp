@@ -2,6 +2,7 @@
 "stm_control\startup_stm32f407xx.o"
 "stm_control\menu.o"
 "stm_control\car_drive.o"
+"stm_control\telemetry.o"
 "stm_control\cam.o"
 "stm_control\lk_imu.o"
 "stm_control\lk_imu_driver.o"

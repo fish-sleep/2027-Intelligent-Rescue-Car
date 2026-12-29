@@ -206,6 +206,7 @@ int main(void)
       }
 
       Drive_Update();
+      Telemetry_Task();
       button_pressed = (uint8_t)(
           HAL_GPIO_ReadPin(KEY_GPIO_Port, KEY_Pin) == GPIO_PIN_RESET);
       if (button_pressed != 0U)
@@ -235,6 +236,7 @@ int main(void)
            MAIN_PUSHER_SETTLE_MS)
     {
       Drive_Update();
+      Telemetry_Task();
       HAL_Delay(1U);
     }
   }
@@ -261,6 +263,7 @@ int main(void)
   while (Drive_GetState() != DRIVE_STATE_ARRIVED)
   {
     Drive_Update();
+    Telemetry_Task();
     if (Drive_GetState() == DRIVE_STATE_ERROR)
     {
       Drive_Stop();

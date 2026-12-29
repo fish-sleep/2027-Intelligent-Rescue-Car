@@ -163,8 +163,21 @@ static void Telemetry_Upload(void)
 
 void Telemetry_Init(void)
 {
+    static const char boot_banner[] = "$TBOOT\r\n";
+
     g_telemetry_last_upload_tick = HAL_GetTick();
     g_telemetry_sequence = 0U;
+
+    /*
+     * 上电一次性发送的串口自检标记，用来区分：
+     *   - 完全看不到 $TBOOT：STM32/USART1/PA9 或烧录/工程配置问题；
+     *   - 能看到 $TBOOT 但看不到 $T,...：后续遥测任务或发送状态问题。
+     * 正式使用时可删除。
+     */
+    (void)HAL_UART_Transmit(&huart1,
+                            (uint8_t *)boot_banner,
+                            (uint16_t)(sizeof(boot_banner) - 1U),
+                            100U);
 }
 
 void Telemetry_Task(void)

@@ -11,13 +11,13 @@ try:
     from . import black
     from .distance import DistanceEstimator
     from .protocol import (CommandParser, CLASS_TYPES, encode_frame,
-                           encode_zone_frame)
+                           encode_zone_sides)
 except ImportError:
     import config
     import black
     from distance import DistanceEstimator
     from protocol import (CommandParser, CLASS_TYPES, encode_frame,
-                          encode_zone_frame)
+                          encode_zone_sides)
 
 
 DFL_OUTPUT = "/model.23/dfl/conv/Conv_output_0"  # 边框四方向距离输出的节点名
@@ -25,7 +25,7 @@ SCORE_OUTPUT = "/model.23/Sigmoid_output_0"  # 各 anchor 类别得分输出的�
 STRIDES = (8, 16, 32)  # YOLO11 三个检测头的下采样步长
 MAX_NMS_CANDIDATES = 300  # 进入 NMS 的最大候选框数,控制计算量
 MODE_TARGET = 1  # 模式 1:目标(物资/伤员/危险品)检测
-MODE_ZONE = 2  # 模式 2:当前场地色块(红/蓝) + 黑色边界;只发送黑色中心(2,x,y,0)
+MODE_ZONE = 2  # 模式 2:当前场地色块(红/蓝)左右投放区;发送 (11,xL,yL,line,12,xR,yR,line)
 START_IN_ZONE_MODE = 0 # 开机是否直接进入模式 2(1=开机就场地色/黑识别,0=先停在模式 1)
 
 
@@ -850,60 +850,76 @@ def detect_targets(detector, frame, distance_estimator, target_lock=None,
     return encode_frame(detections, width, height)
 
 
-def detect_zone(frame, width, height, tracker, field_color="blue"):
-    """场地模式:黑色中心优先,带速度预测和全图候选软 ROI 筛选。
+def _make_zone_detection(blob, class_id, line_x):
+    """把场地色块转成协议检测框；class_id=2/3 对应 t=11/12。"""
+    return {
+        "class_id": int(class_id),
+        "x": int(blob.x()),
+        "y": int(blob.y()),
+        "w": int(blob.w()),
+        "h": int(blob.h()),
+        "line": int(line_x),
+    }
 
-    黑色候选全部来自全图检测;预测位置只用于给候选排序/软筛选,
-    预测附近没有候选时会回到全图候选,不会因为硬 ROI 丢失目标。
-    黑线未检出但场地已识别时,用左右场地色块整体中心兜底。
-    仍输出 (2,x,y,0),连场地都没有才输出 (0)。
+
+def detect_zone(frame, width, height, tracker, field_color="blue"):
+    """场地模式:同时发送左右两个投放区帧。
+
+    输出格式固定为：
+      (11,xL,yL,line,12,xR,yR,line)
+    其中 line 字段复用为黑线中心 x（没有黑线时为 0）。
+    左右色块任一缺失时输出 (0)，由 STM32 使用最近一次有效缓存。
     """
     now = time.monotonic()
     field_lab, field_pixels_min, _ = _field_thresholds(field_color)
+    black_lab = _field_black_lab(field_color)
 
-    # ---- 全图黑色候选 + 预测位置附近的软 ROI 筛选 ----
+    # 左右场地色块：merge=False 防止相邻两半被合成一块。
+    field_blobs = black.collect_blobs(
+        frame, field_lab, field_pixels_min, width, height, merge=False)
+    black_blobs = black.collect_blobs(
+        frame, black_lab, black.BLACK_PIXELS_MIN, width, height,
+        black.ZONE_MIN_FILL_BLACK, max_pixels=black.BLACK_PIXELS_MAX)
+    left_blob, right_blob = black.select_field_pair(field_blobs, black_blobs)
+    if (left_blob is None) or (right_blob is None):
+        return encode_zone_sides(None, None, width, height)
+
+    # 黑色中线仍用于 line 字段，便于旧逻辑/遥测观察；没有黑线也照样发送左右区。
     candidates = black.detect_black_candidates(
         frame, width, height, field_lab=field_lab,
-        field_pixels_min=field_pixels_min,
-        black_lab=_field_black_lab(field_color))
+        field_pixels_min=field_pixels_min, black_lab=black_lab)
     predicted = tracker.predict(now)
     movement_px = tracker.motion_px(now)
     chosen = black.choose_black_candidate(candidates, predicted, movement_px)
     black_tracked = tracker.update(chosen, now) if chosen is not None else None
 
-    fallback = False
-    if black_tracked is None:
-        # 黑线没检出时不要拿场地色块中心伪装成黑线：
-        # 场地中心 y 往往很大,会让 STM32 误判已经到达 y 阈值而提前停车。
-        # 返回空帧,让 STM32 按“没有黑线”走里程计靠近并等待真实黑线。
-        return encode_zone_frame(None, width, height)
-
-    bx, by, bw, bh = black_tracked
-    center_x = int(round(bx + bw / 2.0))
-    center_y = int(round(by + bh / 2.0))
-    if fallback:
-        frame.draw_string(
-            bx, max(0, by - 18),
-            "BLACK CENTER FALLBACK ({},{})".format(center_x, center_y),
-            color=image.Color.from_rgb(255, 180, 0),
-        )
-    else:
+    line_x = 0
+    if black_tracked is not None:
+        bx, by, bw, bh = black_tracked
+        center_x = int(round(bx + bw / 2.0))
+        center_y = int(round(by + bh / 2.0))
+        line_x = max(0, min(width - 1, center_x))
         frame.draw_rect(
             bx, by, bw, bh,
-            color=image.Color.from_rgb(0, 255, 0), thickness=3)
-        frame.draw_rect(
-            center_x - 5, center_y - 5, 10, 10,
-            color=image.Color.from_rgb(255, 255, 0), thickness=2)
+            color=image.Color.from_rgb(0, 255, 0), thickness=2)
         frame.draw_string(
             bx, max(0, by - 18),
             "BLACK CENTER ({},{})".format(center_x, center_y),
             color=image.Color.from_rgb(0, 255, 0),
         )
-    return encode_zone_frame(
-        {"class_id": 1, "x": bx, "y": by, "w": bw, "h": bh, "line": 0},
-        width,
-        height,
-    )
+
+    left_det = _make_zone_detection(left_blob, 2, line_x)
+    right_det = _make_zone_detection(right_blob, 3, line_x)
+
+    for blob, label in ((left_blob, "LEFT ZONE"), (right_blob, "RIGHT ZONE")):
+        frame.draw_rect(
+            int(blob.x()), int(blob.y()), int(blob.w()), int(blob.h()),
+            color=image.Color.from_rgb(255, 180, 0), thickness=2)
+        frame.draw_string(
+            int(blob.x()), max(0, int(blob.y()) - 18), label,
+            color=image.Color.from_rgb(255, 180, 0))
+
+    return encode_zone_sides(left_det, right_det, width, height)
 
 
 def main():

@@ -27,7 +27,7 @@ EXPECTED_LABELS = (
 # 模式 2(投放区):不用模型,直接按 LAB 阈值找场地色块。
 # 两帧现场实拍(red_live_0 / red_live_new):红垫 L 23.6~49.2、a 36~62.8、b 11.5~43.8;
 # 同画面橙色物料 b 45.6~63.2。B 上限 45 排橙色,下限 8 保留暗红。
-RED_LAB = (12, 65, 28, 75, 8, 45)  # 红色 LAB 阈值 (Lmin,Lmax,Amin,Amax,Bmin,Bmax)
+RED_LAB = (12, 65, 28, 75, 8, 50)  # 红色 LAB 阈值 (Lmin,Lmax,Amin,Amax,Bmin,Bmax)
 RED_PIXELS_MIN = 300  # 红块至少这么多像素才算数,滤掉噪点
 
 # 蓝色场地(抽签结果由 STM32 串口 RED/BLUE 选择;默认蓝色)。
@@ -94,7 +94,7 @@ ZONE_RING_MIN_SAMPLES = 8     # 环内有效采样点少于此值(贴边/被挡)
 # 场地排除补充: 用比场色阈值更严格的阈值只认场地, 再按场地外接框做中心排除。
 # 红场用 RED 严格阈值避开橙色; 蓝场用 BLUE 严格阈值避开蓝色物料和紫色边框。
 ZONE_MAT_EXCLUDE_ENABLE = 1
-ZONE_MAT_RED_LAB = (15, 65, 30, 75, 10, 44)
+ZONE_MAT_RED_LAB = (15, 65, 30, 75, 10, 50)
 ZONE_MAT_BLUE_LAB = (35, 70, -15, 15, -60, -30)  # 严格蓝垫阈值,避开蓝色物料/紫边
 ZONE_MAT_MIN_PIXELS = 300
 ZONE_MAT_EXCLUDE_MARGIN_PX = 20

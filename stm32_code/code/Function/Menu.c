@@ -278,6 +278,7 @@ typedef enum {
 #define MEMU_RAD_PER_DEG                   (0.017453292519943295f)
 #define MEMU_CAMERA_START_COMMAND          "WULIAO"
 #define MEMU_CAPTURED_COMMAND              "CHANGDI"
+#define MEMU_CAMERA_INSPECTION_COMMAND     "FUJIAN"
 
 volatile uint8_t START_FLAG = 0U;
 /*
@@ -2238,8 +2239,12 @@ void MEMU_Run(void)
                 MEMU_RescueFail();
             } else if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
                 Drive_Stop();
-                if (Servo_SetAngle(MAIN_CAMERA_Y_SERVO_INDEX,
-                                   MAIN_CAMERA_Y_INSPECTION_DEG) == HAL_OK) {
+                /*
+                 * 低头复检开始：摄像头转到复检角，同时通知 MaixCAM2 进入复检模式。
+                 */
+                if ((Servo_SetAngle(MAIN_CAMERA_Y_SERVO_INDEX,
+                                    MAIN_CAMERA_Y_INSPECTION_DEG) == HAL_OK) &&
+                    (CAM_SendCommand(MEMU_CAMERA_INSPECTION_COMMAND) == HAL_OK)) {
                     g_rescue_servo_start_tick = now;
                     g_rescue_state = RESCUE_WAIT_INSPECTION_LOWER;
                 } else {
@@ -2339,7 +2344,14 @@ void MEMU_Run(void)
                     g_captured_is_casualty = (uint8_t)(
                         (uint16_t)g_inspection_orange_success_count * 2U >
                         (uint16_t)g_inspection_success_count);
-                    /* 复检成功：先用里程计定点导航到投放区前方，再切场地视觉引导。 */
+                    /*
+                     * 复检成功：立即通知 MaixCAM2 切到场地模式；
+                     * 之后先做里程计定点导航，视觉模式已经在后台完成切换。
+                     */
+                    if (CAM_SendCommand(MEMU_CAPTURED_COMMAND) != HAL_OK) {
+                        MEMU_RescueFail();
+                        break;
+                    }
                     g_field_nav_phase = 0U;
                     g_rescue_state = RESCUE_FIELD_TURN_TO_PLACE;
                 } else if ((g_inspection_frame_count >=
@@ -2377,27 +2389,22 @@ void MEMU_Run(void)
 
         case RESCUE_START_FIELD_NAVIGATION:
             /*
-             * 夹爪保持夹紧，发 CHANGDI 切换场地识别；
-             * 里程计定点导航已经在 TURN_TO_PLACE 完成，这里切场地模式后
-             * 等待摄像头稳定，再用左右投放区视觉帧做伺服靠近。
+             * CHANGDI 已经在复检通过时发送；里程计定点导航也已经在
+             * TURN_TO_PLACE 完成。这里只切接收格式、复位视觉缓存，
+             * 等摄像头抬到场地角度后再用左右投放区视觉帧做伺服靠近。
              */
-            if (CAM_SendCommand(MEMU_CAPTURED_COMMAND) == HAL_OK) {
-                /* 场地模式改用 (11,xL,yL,line,12,xR,yR,line)，由 CAM_GetColorTargets() 解析。 */
-                CAM_SetReceiveMode(CAM_RECEIVE_COLOR_TARGET);
-                MEMU_ResetFieldVision();
-                /* 进入 CHANGDI 场地阶段后，定点直行使用场地固定速度。 */
-                Drive_SetForwardSpeed(MEMU_FIELD_CRUISE_RPM);
-                if (Servo_SetAngle(MAIN_CAMERA_Y_SERVO_INDEX,
-                                   MAIN_CAMERA_Y_FIELD_DEG) == HAL_OK) {
-                    Drive_Stop();
-                    g_rescue_last_frame_sequence = CAM_FrameSequence;
-                    g_field_camera_settle_active = 1U;
-                    g_field_camera_settle_tick = now;
-                    g_field_black_wait_tick = now;
-                    g_rescue_state = RESCUE_FIELD_WAIT_BLACK_LINE;
-                } else {
-                    MEMU_RescueFail();
-                }
+            CAM_SetReceiveMode(CAM_RECEIVE_COLOR_TARGET);
+            MEMU_ResetFieldVision();
+            /* 进入场地阶段后，定点直行使用场地固定速度。 */
+            Drive_SetForwardSpeed(MEMU_FIELD_CRUISE_RPM);
+            if (Servo_SetAngle(MAIN_CAMERA_Y_SERVO_INDEX,
+                               MAIN_CAMERA_Y_FIELD_DEG) == HAL_OK) {
+                Drive_Stop();
+                g_rescue_last_frame_sequence = CAM_FrameSequence;
+                g_field_camera_settle_active = 1U;
+                g_field_camera_settle_tick = now;
+                g_field_black_wait_tick = now;
+                g_rescue_state = RESCUE_FIELD_WAIT_BLACK_LINE;
             } else {
                 MEMU_RescueFail();
             }
@@ -2591,7 +2598,12 @@ void MEMU_Run(void)
         case RESCUE_WAIT_REJECT_CLAW_RETURN:
             if ((uint32_t)(now - g_rescue_servo_start_tick) >=
                 200U) {
-                /* 复检失败结束：丢弃旧帧，回 SEARCH 重新判断。 */
+                /* 复检失败结束：退出 FUJIAN 复检模式，恢复 WULIAO 目标检测。 */
+                if (CAM_SendCommand(MEMU_CAMERA_START_COMMAND) != HAL_OK) {
+                    MEMU_RescueFail();
+                    break;
+                }
+                CAM_SetReceiveMode(CAM_RECEIVE_TARGET_LIST);
                 g_rescue_last_frame_sequence = CAM_FrameSequence;
                 g_rescue_state = RESCUE_SEARCH;
             }

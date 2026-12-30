@@ -24,8 +24,8 @@
 
 #define DRIVE_POSITION_TOLERANCE_MM         (20.0f)
 #define DRIVE_PATH_ALIGN_TOLERANCE_DEG      (5.0f)
-/* 航向 PD 的死区：1° 内认为已对准（原 2°，收紧后摆放/抓取的航向更准）。 */
-#define DRIVE_FINAL_HEADING_TOLERANCE_DEG   (2.0f)
+/* 航向 PID 的死区：1° 内认为已对准。 */
+#define DRIVE_FINAL_HEADING_TOLERANCE_DEG   (1.0f)
 #define DRIVE_REALIGN_THRESHOLD_DEG         (35.0f)
 #define DRIVE_DIRECTION_COMPONENT_EPSILON   (0.0001f)
 
@@ -37,6 +37,11 @@
 #define DRIVE_HOLD_BASE_RPM                 (0.0f)
 #define DRIVE_MAX_TURN_RPM                  (45.0f)
 #define DRIVE_MIN_TURN_RPM                  (8.0f)
+/*
+ * 最小转向速度不再在误差很小时硬性顶到 8RPM：
+ * 从最终航向容差 2° 到该角度之间线性收小，避免小误差过冲来回晃。
+ */
+#define DRIVE_MIN_TURN_FADE_DEG             (8.0f)
 #define DRIVE_CONTINUOUS_TURN_RPM           (30.0f)
 #define DRIVE_MAX_STEERING_RPM              (30.0f)
 /*
@@ -54,6 +59,15 @@
 #define DRIVE_HEADING_KP_DEFAULT            (0.70f)
 /* 航向 D 项系数，单位 RPM/(度/秒)。先给小值，避免放大陀螺仪噪声；调大更阻尼。 */
 #define DRIVE_HEADING_KD_DEFAULT            (0.28f)
+/*
+ * 航向 I 项系数，单位 RPM/(度·秒)。只用于消除持续的小航向偏差，先给保守值。
+ * 如果小晃动反而变大，把 DRIVE_HEADING_KI_DEFAULT 改回 0 即可退回原 PD。
+ */
+#define DRIVE_HEADING_KI_DEFAULT            (0.05f)
+/* I 项最大贡献，防止长时间偏差造成积分饱和。 */
+#define DRIVE_HEADING_I_MAX_RPM             (8.0f)
+/* 误差很小时不积分，避免在目标附近来回积累。 */
+#define DRIVE_HEADING_I_DEADZONE_DEG        (0.5f)
 #define DRIVE_MOTOR_STOP_ACCELERATION        (255U)
 
 /*
@@ -155,7 +169,10 @@ static uint8_t g_turn_d_ready;
 /* 可在运行时调整的 PID 参数（串口1下发覆盖） */
 static float g_pid_heading_kp = DRIVE_HEADING_KP_DEFAULT;
 static float g_pid_heading_kd = DRIVE_HEADING_KD_DEFAULT;
+static float g_pid_heading_ki = DRIVE_HEADING_KI_DEFAULT;
 static float g_pid_distance_kp = DRIVE_DISTANCE_KP_DEFAULT;
+/* 航向积分项状态，单位 RPM；已经乘过 Ki。 */
+static float g_pid_heading_integral_rpm;
 /* 调试用：当前航向误差与距离 */
 static float g_dbg_heading_error_deg;
 static float g_dbg_distance_mm;
@@ -475,6 +492,10 @@ static void drive_command_stop(void)
     g_profile_left_rpm = 0.0f;
     g_profile_right_rpm = 0.0f;
     g_profile_tick = HAL_GetTick();
+    /* 停车后清掉航向积分和 D 项历史，下一段运动重新开始。 */
+    g_pid_heading_integral_rpm = 0.0f;
+    g_turn_d_ready = 0U;
+    g_turn_last_error_deg = 0.0f;
 }
 
 /*
@@ -629,22 +650,39 @@ static void drive_update_odometry(uint32_t now)
     (void)right_tick;
 }
 
-/* 航向 PD 控制：P 项快速响应，D 项抑制震荡（误差变化率 × Kd）。 */
+/* 航向 PID 控制：P 项快速响应，D 项抑制震荡，I 项消除小偏差。 */
 static float drive_turn_pid(float heading_error_deg, float max_rpm)
 {
     uint32_t now;
     uint32_t dt_ms;
+    float dt_s;
     float derivative;
+    float p_term;
+    float d_term;
     float turn_rpm;
 
     now = HAL_GetTick();
 
+    /*
+     * 航向 PID 统一死区：误差在 1° 内不再输出转向，也不继续积分。
+     * 这不仅用于最终摆正，也用于直线行驶中的航向差速，避免小误差频繁修正造成车身轻晃。
+     */
+    if (drive_absf(heading_error_deg) <= DRIVE_FINAL_HEADING_TOLERANCE_DEG) {
+        g_pid_heading_integral_rpm = 0.0f;
+        g_turn_last_error_deg = heading_error_deg;
+        g_turn_last_tick = now;
+        g_turn_d_ready = 1U;
+        return 0.0f;
+    }
+
     if (g_turn_d_ready != 0U) {
         dt_ms = (uint32_t)(now - g_turn_last_tick);
         if (dt_ms == 0U) dt_ms = 1U;
+        dt_s = (float)dt_ms / 1000.0f;
         derivative = (heading_error_deg - g_turn_last_error_deg)
                    * 1000.0f / (float)dt_ms;
     } else {
+        dt_s = 0.0f;
         derivative = 0.0f;
     }
 
@@ -652,22 +690,68 @@ static float drive_turn_pid(float heading_error_deg, float max_rpm)
     g_turn_last_tick = now;
     g_turn_d_ready = 1U;
 
-    turn_rpm = g_pid_heading_kp * heading_error_deg
-             + g_pid_heading_kd * derivative;
+    p_term = g_pid_heading_kp * heading_error_deg;
+    d_term = g_pid_heading_kd * derivative;
 
+    if (drive_absf(heading_error_deg) <= DRIVE_HEADING_I_DEADZONE_DEG) {
+        /* 进入小误差区后清掉积分，避免目标附近来回积累。 */
+        g_pid_heading_integral_rpm = 0.0f;
+    } else if ((g_pid_heading_ki > 0.0f) && (dt_s > 0.0f)) {
+        float proposed_integral;
+        float raw_output;
+
+        proposed_integral = g_pid_heading_integral_rpm +
+            g_pid_heading_ki * heading_error_deg * dt_s;
+        proposed_integral = drive_clampf(proposed_integral,
+                                         -DRIVE_HEADING_I_MAX_RPM,
+                                         DRIVE_HEADING_I_MAX_RPM);
+        raw_output = p_term + d_term + proposed_integral;
+        /*
+         * 条件积分抗饱和：
+         * - 输出未饱和时正常积分；
+         * - 已饱和但误差方向相反时允许积分回退；
+         * - 已饱和且误差继续推高输出时停止积分。
+         */
+        if ((drive_absf(raw_output) <= max_rpm) ||
+            ((raw_output > max_rpm) && (heading_error_deg < 0.0f)) ||
+            ((raw_output < -max_rpm) && (heading_error_deg > 0.0f))) {
+            g_pid_heading_integral_rpm = proposed_integral;
+        }
+    }
+
+    turn_rpm = p_term + d_term + g_pid_heading_integral_rpm;
     return drive_clampf(turn_rpm, -max_rpm, max_rpm);
 }
 
 static float drive_turn_command(float heading_error_deg)
 {
     float turn_rpm;
+    float abs_error;
+    float min_turn_rpm;
 
     turn_rpm = drive_turn_pid(heading_error_deg, DRIVE_MAX_TURN_RPM);
+    abs_error = drive_absf(heading_error_deg);
 
-    if ((turn_rpm > 0.0f) && (turn_rpm < DRIVE_MIN_TURN_RPM)) {
-        turn_rpm = DRIVE_MIN_TURN_RPM;
-    } else if ((turn_rpm < 0.0f) && (turn_rpm > -DRIVE_MIN_TURN_RPM)) {
-        turn_rpm = -DRIVE_MIN_TURN_RPM;
+    /*
+     * 大误差仍保留 8RPM 下限来克服静摩擦；
+     * 进入 2°~8° 区间后下限线性减小，2° 容差内不再强抬，
+     * 避免小误差时 8RPM 反复过冲。
+     */
+    min_turn_rpm = DRIVE_MIN_TURN_RPM;
+    if (abs_error < DRIVE_MIN_TURN_FADE_DEG) {
+        if (abs_error <= DRIVE_FINAL_HEADING_TOLERANCE_DEG) {
+            min_turn_rpm = 0.0f;
+        } else {
+            min_turn_rpm = DRIVE_MIN_TURN_RPM *
+                (abs_error - DRIVE_FINAL_HEADING_TOLERANCE_DEG) /
+                (DRIVE_MIN_TURN_FADE_DEG - DRIVE_FINAL_HEADING_TOLERANCE_DEG);
+        }
+    }
+
+    if ((turn_rpm > 0.0f) && (turn_rpm < min_turn_rpm)) {
+        turn_rpm = min_turn_rpm;
+    } else if ((turn_rpm < 0.0f) && (turn_rpm > -min_turn_rpm)) {
+        turn_rpm = -min_turn_rpm;
     }
     return turn_rpm;
 }
@@ -1017,6 +1101,10 @@ HAL_StatusTypeDef Drive_Init(void)
     g_continuous_turn_progress_deg = 0.0f;
     g_continuous_turn_last_heading_deg = 0.0f;
     g_continuous_turn_direction = 1.0f;
+    g_pid_heading_integral_rpm = 0.0f;
+    g_turn_last_error_deg = 0.0f;
+    g_turn_last_tick = 0U;
+    g_turn_d_ready = 0U;
     g_continuous_forward_rpm = 0.0f;
     g_continuous_forward_steer_rpm = 0.0f;
     g_pending_reference_heading_deg = 0.0f;
@@ -1157,6 +1245,9 @@ static HAL_StatusTypeDef drive_start_target(float x_mm,
     g_continuous_turn_active = 0U;
     g_continuous_forward_active = 0U;
     g_target_active = 1U;
+    g_pid_heading_integral_rpm = 0.0f;
+    g_turn_last_error_deg = 0.0f;
+    g_turn_d_ready = 0U;
     g_state = (Drive_HasValidPose() != 0U) ?
               DRIVE_STATE_ALIGNING_TO_PATH : DRIVE_STATE_WAITING_FEEDBACK;
     return HAL_OK;
@@ -1566,6 +1657,9 @@ void Drive_Stop(void)
     g_angle_stage = DRIVE_ANGLE_STAGE_NONE;
     g_line_y_pending = 0U;
     g_movement_direction_override = 0;
+    g_pid_heading_integral_rpm = 0.0f;
+    g_turn_d_ready = 0U;
+    g_turn_last_error_deg = 0.0f;
     g_state = DRIVE_STATE_IDLE;
     g_motor_settle_start_tick = HAL_GetTick();
 }
@@ -1633,6 +1727,21 @@ void Drive_SetPidGains(float heading_kp, float heading_kd, float distance_kp)
     if (distance_kp > 0.0f) {
         g_pid_distance_kp = distance_kp;
     }
+    /* 参数变化后清空积分，避免旧参数积累的 I 项残留。 */
+    g_pid_heading_integral_rpm = 0.0f;
+}
+
+void Drive_SetHeadingKi(float heading_ki)
+{
+    if (heading_ki >= 0.0f) {
+        g_pid_heading_ki = heading_ki;
+        g_pid_heading_integral_rpm = 0.0f;
+    }
+}
+
+float Drive_GetHeadingKi(void)
+{
+    return g_pid_heading_ki;
 }
 
 float Drive_GetHeadingErrorDeg(void)

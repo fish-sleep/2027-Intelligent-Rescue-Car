@@ -2239,12 +2239,9 @@ void MEMU_Run(void)
                 MEMU_RescueFail();
             } else if (Drive_GetState() == DRIVE_STATE_ARRIVED) {
                 Drive_Stop();
-                /*
-                 * 低头复检开始：摄像头转到复检角，同时通知 MaixCAM2 进入复检模式。
-                 */
-                if ((Servo_SetAngle(MAIN_CAMERA_Y_SERVO_INDEX,
-                                    MAIN_CAMERA_Y_INSPECTION_DEG) == HAL_OK) &&
-                    (CAM_SendCommand(MEMU_CAMERA_INSPECTION_COMMAND) == HAL_OK)) {
+                /* 先把摄像头转到复检角；FUJIAN 等俯仰舵机稳定后再发送。 */
+                if (Servo_SetAngle(MAIN_CAMERA_Y_SERVO_INDEX,
+                                   MAIN_CAMERA_Y_INSPECTION_DEG) == HAL_OK) {
                     g_rescue_servo_start_tick = now;
                     g_rescue_state = RESCUE_WAIT_INSPECTION_LOWER;
                 } else {
@@ -2254,9 +2251,16 @@ void MEMU_Run(void)
             break;
 
         case RESCUE_WAIT_INSPECTION_LOWER:
-            /* 停车低头稳定后再清空旧帧，进入复检。 */
+            /*
+             * 等俯仰舵机真正稳定后再发送 FUJIAN；
+             * 避免摄像头在低头过程中进入复检模式，误识别到其他物体。
+             */
             if ((uint32_t)(now - g_rescue_servo_start_tick) >=
                 MEMU_SERVO_SETTLE_MS) {
+                if (CAM_SendCommand(MEMU_CAMERA_INSPECTION_COMMAND) != HAL_OK) {
+                    MEMU_RescueFail();
+                    break;
+                }
                 g_rescue_servo_start_tick = now;
                 g_rescue_state = RESCUE_WAIT_INSPECTION_DELAY;
             }

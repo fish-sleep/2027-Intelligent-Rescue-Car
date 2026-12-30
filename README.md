@@ -19,7 +19,7 @@
 2. 按下 PC0 后小车前往场地中心 `(1500,1500)`，到达后夹爪合拢 50° 并等待 500ms，开始搜索；
 3. 按轮次搜索并选取物料：**第 1 轮只抓一个绿色，第 2 轮只抓橙色，第 3 轮起允许绿色/橙色，且橙色优先；黑色不作为抓取目标**；但**单次从物料到投放区的搬运最多只能抓一个橙色**（复检整帧内若出现多个橙色判失败）；蓝色不作为抓取目标，贴近物料时先撞开；
 4. 停车测距采样，距离 >300mm 时先预前进；随后按目标类型选择开爪姿态（绿色/黑色用抓绿姿态，橙色用抓橙姿态），按测距前进，到位后直接合爪，不再做合爪前预检；
-5. 合爪后先夹紧后退 100mm，停车并把摄像头低头到复检角；低头开始时发送 `FUJIAN` 给 MaixCAM2，稳定后复检判定“普通/核心/伤员”类别；复检失败执行“大开爪 → 后退 100mm → 合爪 → 前进 150mm 撞一下”，返回搜索前发送 `WULIAO` 恢复目标检测；
+5. 合爪后先夹紧后退 100mm，停车并把摄像头低头到复检角；等俯仰舵机稳定后再发送 `FUJIAN` 给 MaixCAM2，然后复检判定“普通/核心/伤员”类别；复检失败执行“大开爪 → 后退 100mm → 合爪 → 前进 150mm 撞一下”，返回搜索前发送 `WULIAO` 恢复目标检测；
 6. 复检确认物料后立即发送 `CHANGDI` 切场地模式，再用里程计定点导航到投放区前方中点 `(1600,800)`，到达后摆正车身到 `-90°`；摄像头回到场地角度并等待稳定；MaixCAM2 同时发送左右两个投放区帧 `(11,xL,yL,line,12,xR,yR,line)`，STM32 按物料类型选择区域1/区域2，用选中区域中心做视觉伺服靠近；到达 y 阈值后不再摆正车身；
 7. 视觉伺服到达后直接执行投放：大开爪 → 抬起推台 → 沿当前车头方向推进80mm → 后退150mm → 放下推台 → 合起夹爪；随后校准里程计并切回 `WULIAO`、转向 90° 进入下一轮；
 8. 本轮撞散（SMASH）逻辑已取消，搜索阶段不再做“成簇低头撞散”动作。
@@ -158,7 +158,7 @@ flowchart LR
 | 命令 | 发送时机 | 含义 |
 | --- | --- | --- |
 | `WULIAO` | `MEMU_Init()`、每轮撤离后、复检失败返回搜索前 | 进入模式 1：目标检测（YOLO11 四分类） |
-| `FUJIAN` | 低头复检开始时 | 通知摄像头进入复检模式；MaixCAM2 侧需要增加对该命令的解析 |
+| `FUJIAN` | 摄像头低头到复检角并稳定后 | 通知摄像头进入复检模式；MaixCAM2 侧需要增加对该命令的解析 |
 | `CHANGDI` | **复检通过后立即发送** | 进入模式 2：红垫+黑线左右分区识别（不用模型） |
 | `RED` | PC0 启动等待期间，PA4 低电平或电平变化时 | 通知摄像头选择 RED 红色场地 |
 | `BLUE` | PC0 启动等待期间，PA4 高电平或电平变化时 | 通知摄像头选择 BLUE 蓝色场地 |
@@ -396,7 +396,9 @@ flowchart TD
 | `DRIVE_MAX_FORWARD_RPM` | 80 | 最大前进/轮速（轮速限幅 -80 ~ +80 RPM） |
 | `DRIVE_MIN_FORWARD_RPM` | 18 | 最小前进转速 |
 | `DRIVE_MAX_TURN_RPM` | 45 | 原地转向最大转速 |
-| `DRIVE_MIN_TURN_RPM` | 8 | 原地转向最小转速 |
+| `DRIVE_MIN_TURN_RPM` | 8 | 原地转向最小转速；1°~8° 误差区间线性减小，1° 内不再强抬 |
+| `DRIVE_FINAL_HEADING_TOLERANCE_DEG` | 1.0 | 航向 PID 死区：误差 1° 内不输出转向、不积分，同时用于最终摆正判定 |
+| `DRIVE_MIN_TURN_FADE_DEG` | 8 | 最小转向速度开始淡出的航向误差（度） |
 | `DRIVE_CONTINUOUS_TURN_RPM` | 30 | 连续旋转转速 |
 | `DRIVE_MAX_STEERING_RPM` | 30 | 差速纠偏（视觉伺服/慢速转圈）最大转速（内部宏） |
 | `DRIVE_ACCEL_RPM_PER_S` | 300.0 | T 型加减速的软件加速斜率（RPM/s） |
@@ -406,6 +408,8 @@ flowchart TD
 | `DRIVE_PROFILE_MAX_DT_MS` | 40 | 轮廓积分最大补步时间 |
 | `DRIVE_HEADING_KP_DEFAULT` | 0.70 | 航向 P |
 | `DRIVE_HEADING_KD_DEFAULT` | 0.28 | 航向 D |
+| `DRIVE_HEADING_KI_DEFAULT` | 0.05 | 航向 I（RPM/(度·秒)），带积分限幅和条件抗饱和；设为 0 退回 PD |
+| `DRIVE_HEADING_I_MAX_RPM` | 8.0 | 航向 I 项最大贡献 |
 | `DRIVE_DISTANCE_KP_DEFAULT` | 1.0 | 距离 P |
 
 **速度控制与 T 型加减速**：
@@ -445,7 +449,7 @@ stateDiagram-v2
   MOVING_TO_TARGET --> MOVING_TO_TARGET: 距离 P + 航向 PD 差速前进
   SETTLING_AT_TARGET --> ALIGNING_TO_PATH: 停稳 200ms 后位置超差
   SETTLING_AT_TARGET --> ALIGNING_FINAL_HEADING: 停稳 200ms 且位置合格
-  ALIGNING_FINAL_HEADING --> VERIFYING_ARRIVAL: 航向误差小于 2°
+  ALIGNING_FINAL_HEADING --> VERIFYING_ARRIVAL: 航向误差小于 1°
   VERIFYING_ARRIVAL --> ALIGNING_TO_PATH: 位置超差
   VERIFYING_ARRIVAL --> ALIGNING_FINAL_HEADING: 角度超差
   VERIFYING_ARRIVAL --> ARRIVED: 停稳 200ms 后复检通过

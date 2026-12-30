@@ -139,15 +139,19 @@ Drive_Pose Drive_GetPose(void);
 /** 运行时设置 PID 参数（航向 Kp、航向 Kd、距离 Kp）。Kp<=0 忽略，Kd 允许为 0。 */
 void Drive_SetPidGains(float heading_kp, float heading_kd, float distance_kp);
 
+/** 运行时设置航向积分系数 Ki；Ki>=0 生效，设为 0 退回 PD。 */
+void Drive_SetHeadingKi(float heading_ki);
+
 /** 获取当前航向误差（度），供调试上传。 */
 float Drive_GetHeadingErrorDeg(void);
 
 /** 获取当前距离误差（mm），供调试上传。 */
 float Drive_GetDistanceErrorMm(void);
 
-/** 获取当前航向 Kp / Kd / 距离 Kp。 */
+/** 获取当前航向 Kp / Kd / Ki / 距离 Kp。 */
 float Drive_GetHeadingKp(void);
 float Drive_GetHeadingKd(void);
+float Drive_GetHeadingKi(void);
 float Drive_GetDistanceKp(void);
 
 /** 获取场地坐标系下的航向角速度，单位 度/秒；IMU 无效时返回 0。 */

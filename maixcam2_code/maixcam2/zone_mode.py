@@ -7,11 +7,11 @@ from maix import image
 try:
     from . import black
     from .field_utils import _field_thresholds, _field_black_lab
-    from .protocol import encode_zone_frame
+    from .protocol import encode_zone_frame, encode_zone_sides
 except ImportError:
     import black
     from field_utils import _field_thresholds, _field_black_lab
-    from protocol import encode_zone_frame
+    from protocol import encode_zone_frame, encode_zone_sides
 
 def detect_zone(frame, width, height, tracker, field_color="blue"):
     """场地模式:黑色中心优先,带速度预测和全图候选软 ROI 筛选。
@@ -19,7 +19,8 @@ def detect_zone(frame, width, height, tracker, field_color="blue"):
     黑色候选全部来自全图检测;预测位置只用于给候选排序/软筛选,
     预测附近没有候选时会回到全图候选,不会因为硬 ROI 丢失目标。
     黑线未检出但场地已识别时,用左右场地色块整体中心兜底。
-    仍输出 (2,x,y,0),连场地都没有才输出 (0)。
+    只发送 11/12 左右场地中心,不再发送单独的黑色 t=2 记录;
+    黑色中心 x 如可用,放在每段的 line 字段里。
     """
     now = time.monotonic()
     field_lab, field_pixels_min, _ = _field_thresholds(field_color)
@@ -94,8 +95,27 @@ def detect_zone(frame, width, height, tracker, field_color="blue"):
             blob.x(), max(0, blob.y() - 18),
             "{} ({},{})".format(tag, bcx, bcy),
             color=image.Color.from_rgb(*color))
-    return encode_zone_frame(
-        {"class_id": 1, "x": bx, "y": by, "w": bw, "h": bh, "line": 0},
-        width,
-        height,
-    )
+    # 场地帧：左右都识别到时发 8 字段
+    # (11,xL,yL,black_x,12,xR,yR,black_x)；黑色中心放在 line 字段。
+    line_x = 0 if fallback else center_x
+    if left_blob is not None and right_blob is not None:
+        left_det = {
+            "class_id": 2, "x": left_blob.x(), "y": left_blob.y(),
+            "w": left_blob.w(), "h": left_blob.h(), "line": line_x,
+        }
+        right_det = {
+            "class_id": 3, "x": right_blob.x(), "y": right_blob.y(),
+            "w": right_blob.w(), "h": right_blob.h(), "line": line_x,
+        }
+        return encode_zone_sides(left_det, right_det, width, height)
+    if left_blob is not None:
+        return encode_zone_frame({
+            "class_id": 2, "x": left_blob.x(), "y": left_blob.y(),
+            "w": left_blob.w(), "h": left_blob.h(), "line": line_x,
+        }, width, height)
+    if right_blob is not None:
+        return encode_zone_frame({
+            "class_id": 3, "x": right_blob.x(), "y": right_blob.y(),
+            "w": right_blob.w(), "h": right_blob.h(), "line": line_x,
+        }, width, height)
+    return encode_zone_frame(None, width, height)

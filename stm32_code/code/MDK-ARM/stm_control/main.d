@@ -26,4 +26,5 @@ stm_control/main.o: ..\Core\Src\main.c ..\Core\Inc\main.h \
   ..\Core\Inc\dma.h ..\Core\Inc\tim.h ..\Core\Inc\usart.h \
   ..\Core\Inc\gpio.h ..\Hardware\LK_IMU.h ..\Hardware\LK_IMU_Driver.h \
   ..\Hardware\LK_IMU_Parse.h ..\Hardware\Emm_V5.h ..\Hardware\servo.h \
-  ..\Function\Car_drive.h ..\Hardware\CAM.h ..\Function\Menu.h
+  ..\Function\Car_drive.h ..\Hardware\CAM.h ..\Function\Menu.h \
+  ..\Function\Telemetry.h

@@ -34,7 +34,7 @@ MODE_TARGET = 1
 
 MODE_ZONE = 2
 
-START_IN_ZONE_MODE = 0
+START_IN_ZONE_MODE = 1
 
 def initialize_uart():
     """把 A21/A22 引脚复用为 UART4 收发,并打开串口设备。"""

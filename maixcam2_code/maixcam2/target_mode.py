@@ -12,13 +12,15 @@ except ImportError:
     from protocol import CLASS_TYPES, encode_frame
 
 def detect_targets(detector, frame, distance_estimator, target_lock=None,
-                   field_memory_filter=None, field_color="blue"):
+                   field_memory_filter=None, field_color="blue",
+                   roi_filter=None, inspection=False):
     """目标模式:检测所有目标,逐个估算测距,画框并生成 ASCII 帧。
 
     场地内的物料(已搬运进去的):先由 YOLO 检出,再用当前场地色(红/蓝)
     的严格外接框和目标框外圈采样判断是否在场地内;满足则跳过不上报。
     传入 field_memory_filter 时,强证据命中会短暂记忆,场外目标仍立即上报。
     传入 target_lock 时,锁定目标的同类型其他目标不发送,其他类型照发。
+    inspection=True 用于模式3复检:不做场地排除,只保留 roi_filter 内的目标。
     """
     objects = detector.detect(
         frame,
@@ -27,18 +29,27 @@ def detect_targets(detector, frame, distance_estimator, target_lock=None,
     )
     width = detector.input_width()
     height = detector.input_height()
-    # 按得分降序,最多上报 config.MAX_TARGETS 个目标
-    selected = sorted(objects, key=lambda obj: obj.score, reverse=True)[: config.MAX_TARGETS]
+    # 按得分降序;复检模式先裁 ROI 再取 MAX_TARGETS,避免 ROI 外目标挤占名额
+    selected = sorted(objects, key=lambda obj: obj.score, reverse=True)
+    if roi_filter is not None:
+        selected = [
+            obj for obj in selected
+            if roi_filter(
+                int(round(obj.x + obj.w / 2.0)),
+                int(round(obj.y + obj.h / 2.0)),
+            )
+        ]
+    selected = selected[: config.MAX_TARGETS]
     # 环采样时跳过所有候选目标框,避免相邻物料(尤其是橙色/红色/蓝色)污染场地判断
     target_boxes = [
         (obj.x, obj.y, obj.x + obj.w, obj.y + obj.h) for obj in selected
     ]
     mat_rects = (
         _field_mat_rects(frame, width, height, field_color)
-        if config.EXCLUDE_TARGETS_IN_ZONE
+        if (config.EXCLUDE_TARGETS_IN_ZONE and not inspection)
         else []
     )
-    if config.EXCLUDE_TARGETS_IN_ZONE:
+    if config.EXCLUDE_TARGETS_IN_ZONE and not inspection:
         field_flags = [
             _target_field_flags(frame, obj, target_boxes, width, height,
                                 mat_rects, field_color)

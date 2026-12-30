@@ -5,15 +5,17 @@
 
 ## 工作模式
 
-程序有两种模式，开机默认模式由 `rescue_detector_uart.py` 顶部的 `START_IN_ZONE_MODE` 开关决定（1=开机直进模式 2 调试，0=停在模式 1 等下位机指令）。
+程序有三种模式，开机默认模式由 `rescue_detector_uart.py` 顶部的 `START_IN_ZONE_MODE` 开关决定（1=开机直进模式 2 调试，0=停在模式 1 等下位机指令）。
 
 | 模式 | 名称 | 识别方式 | 输出协议 |
 |---|---|---|---|
 | 1 | 目标检测（物资/伤员/危险品） | YOLO11 模型（NPU 推理） | `(num,t,x,y,d,...)\r\n` |
 | 2 | 场地投放区 | 当前场地色块（红/蓝）定黑线 + LAB 颜色阈值 + 双层滤波（不用模型） | `(11,xL,yL,black_x,12,xR,yR,black_x)\r\n` 或 `(0)` |
+| 3 | 低头复检 | YOLO11 目标检测 + `down.py` ROI 过滤（不锁目标、不排除场地） | 同模式 1：`(num,t,x,y,d,...)\r\n` |
 
 下位机可随时通过串口发送切换命令（无需帧头帧尾，支持粘包/拆包，大小写不敏感）：
 
+- `FUJIAN` → 切到模式 3（低头复检，只输出 ROI 内目标）
 - `CHANGDI` → 切到模式 2
 - `WULIAO` → 切回模式 1
 - `BLUE` → 选择蓝色场地阈值
@@ -30,6 +32,7 @@
 │ ② frame = cam.read()                        │
 │ ③ mode==1 → detect_targets()                │
 │    mode==2 → detect_zone()                  │
+│    mode==3 → detect_targets(ROI复检)         │
 │ ④ 左上角画模式编号+场地颜色 → serial.write(payload) │
 │ ⑤ 屏幕显示                                   │
 └─────────────────────────────────────────────┘
@@ -124,6 +127,7 @@ maixcam2/
 ├── protocol.py              # ASCII 协议编解码 + 命令解析(WULIAO/CHANGDI/RED/BLUE)
 ├── config.py                # 全部可调参数(模型路径、串口、LAB 阈值、滤波参数)
 ├── distance.py              # 测距估计器 d = a/h + b
+├── down.py                  # 低头 ROI 线框预览:只画 ROI 轮廓,不遮罩
 ├── distance_calibration.json# 各类别测距标定系数
 ├── capture_dataset.py       # 数据集采集脚本:触摸抓拍 2560x1440 照片并上传训练服务器
 ├── hsv_tuner.py             # HSV 滑块阈值调试器(触摸屏),反算 LAB 阈值

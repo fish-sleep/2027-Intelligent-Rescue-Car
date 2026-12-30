@@ -28,7 +28,7 @@ CLASS_NAMES = (
 CLASS_TYPES = (1, 3, 2, 4)
 TYPE_TO_NAME = dict(zip(CLASS_TYPES, CLASS_NAMES))  # 类型编号 -> 类别名,供解码校验
 ZONE_TYPES = (1, 2, 11, 12)  # 场地色块=1, 黑色边界=2, 左侧场地=11, 右侧场地=12
-MODE_COMMANDS = (b"WULIAO", b"CHANGDI")  # 上位机下发的模式切换命令
+MODE_COMMANDS = (b"WULIAO", b"CHANGDI", b"FUJIAN")  # 上位机下发的模式切换命令
 FIELD_COLOR_COMMANDS = (b"RED", b"BLUE")  # 抽签决定的场地颜色,大小写不敏感
 COMMANDS = MODE_COMMANDS + FIELD_COLOR_COMMANDS  # 串口需要识别的全部命令
 TARGET_FIELDS = 4  # 每个目标占 类型,x,y,测距 共四个字段

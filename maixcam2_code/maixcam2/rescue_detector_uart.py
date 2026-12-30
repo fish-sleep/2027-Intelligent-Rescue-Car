@@ -5,7 +5,7 @@ import time
 from maix import app, camera, display, err, image, pinmap, uart
 
 try:
-    from . import config, black
+    from . import config, black, down
     from .distance import DistanceEstimator
     from .protocol import (CommandParser, CLASS_TYPES, encode_frame,
                            encode_zone_frame)
@@ -19,6 +19,7 @@ try:
 except ImportError:
     import config
     import black
+    import down
     from distance import DistanceEstimator
     from protocol import (CommandParser, CLASS_TYPES, encode_frame,
                           encode_zone_frame)
@@ -34,7 +35,9 @@ MODE_TARGET = 1
 
 MODE_ZONE = 2
 
-START_IN_ZONE_MODE = 1
+MODE_INSPECT = 3
+
+START_IN_ZONE_MODE = 0
 
 def initialize_uart():
     """把 A21/A22 引脚复用为 UART4 收发,并打开串口设备。"""
@@ -49,7 +52,7 @@ def initialize_uart():
     return uart.UART(config.UART_DEVICE, config.UART_BAUD)
 
 def draw_mode_indicator(frame, mode, field_color="blue"):
-    """在画面左上角绘制当前模式和场地颜色(1=目标, 2=投放区)。"""
+    """在画面左上角绘制当前模式和场地颜色(1=目标, 2=投放区, 3=复检)。"""
     frame.draw_rect(0, 0, 48, 48, color=image.Color.from_rgb(0, 0, 0), thickness=-1)
     frame.draw_string(
         12,
@@ -131,6 +134,12 @@ def main():
                 target_lock_filter.reset()
                 field_memory_filter.reset()
                 print("MODE 2 BLACK CENTER")
+            elif command == "FUJIAN":
+                # 模式 3: 低头复检;只输出 down.py ROI 内的目标列表
+                mode = MODE_INSPECT
+                target_lock_filter.reset()
+                field_memory_filter.reset()
+                print("MODE 3 INSPECTION ROI")
             elif command in ("RED", "BLUE"):
                 new_color = command.lower()
                 if new_color != field_color:
@@ -146,6 +155,15 @@ def main():
                                      target_lock=target_lock_filter,
                                      field_memory_filter=field_memory_filter,
                                      field_color=field_color)
+        elif mode == MODE_INSPECT:
+            # 复检模式不启用目标锁/场地记忆/场地排除,只保留 ROI 内目标
+            payload = detect_targets(
+                target_detector, frame, target_distance_estimator,
+                field_color=field_color,
+                roi_filter=down.in_roi,
+                inspection=True,
+            )
+            frame = down.draw_roi(frame)
         else:
             payload = detect_zone(
                 frame,
